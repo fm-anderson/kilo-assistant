@@ -64,7 +64,7 @@ pub fn sections(db: &Connection, document: &str) -> io::Result<Vec<Section>> {
                 s.summary, s.excerpt_truncated
          FROM navigation_section_summaries s JOIN documents d ON d.id=s.document_id
          WHERE d.path=?1 AND s.excerpt_version=1
-         ORDER BY s.chapter, s.section LIMIT 120",
+         ORDER BY s.chapter, s.section",
         )
         .map_err(io::Error::other)?;
     let rows = stmt
@@ -99,4 +99,86 @@ pub fn read_page(db: &Connection, document: &str, page: usize) -> io::Result<Opt
     )
     .optional()
     .map_err(io::Error::other)
+}
+
+/// Rank primary FTS5 chunks inside one approved document, then return
+/// distinct ORIGINAL PDF pages. No generated summary text is returned.
+pub fn search_document(
+    db: &Connection,
+    document: &str,
+    question: &str,
+    limit: usize,
+) -> io::Result<Vec<(usize, String)>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    // Quoted tokens prevent user text from becoming FTS5 query operators.
+    let terms: Vec<String> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .take(16)
+        .map(|word| format!("\"{}\"", word.replace('"', "")))
+        .collect();
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = terms.join(" OR ");
+    let mut stmt = db
+        .prepare(
+            "SELECT p.page_number, p.text FROM chunks_fts
+         JOIN chunks c ON c.id=chunks_fts.rowid
+         JOIN pages p ON p.id=c.page_id
+         JOIN documents d ON d.id=p.document_id
+         WHERE d.path=?1 AND chunks_fts MATCH ?2
+         GROUP BY p.id ORDER BY MIN(chunks_fts.rank) LIMIT ?3",
+        )
+        .map_err(io::Error::other)?;
+    let rows = stmt
+        .query_map(
+            params![
+                document,
+                query,
+                i64::try_from(limit).map_err(io::Error::other)?
+            ],
+            |row| {
+                let number: i64 = row.get(0)?;
+                Ok((
+                    usize::try_from(number).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    row.get(1)?,
+                ))
+            },
+        )
+        .map_err(io::Error::other)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_search_never_returns_another_documents_pages() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE documents (id INTEGER PRIMARY KEY, path TEXT);
+             CREATE TABLE pages (id INTEGER PRIMARY KEY, document_id INTEGER, page_number INTEGER, text TEXT);
+             CREATE TABLE chunks (id INTEGER PRIMARY KEY, page_id INTEGER);
+             CREATE VIRTUAL TABLE chunks_fts USING fts5(text);
+             INSERT INTO documents VALUES (1, 'manuals/one.pdf'), (2, 'manuals/two.pdf');
+             INSERT INTO pages VALUES (1, 1, 7, 'Original airfield requirements'), (2, 2, 2, 'Other airfield requirements');
+             INSERT INTO chunks VALUES (1, 1), (2, 2);
+             INSERT INTO chunks_fts(rowid, text) VALUES (1, 'airfield requirements'), (2, 'airfield requirements');",
+        ).unwrap();
+        let rows = search_document(&db, "manuals/one.pdf", "airfield requirements", 3).unwrap();
+        assert_eq!(
+            rows,
+            vec![(7, "Original airfield requirements".to_string())]
+        );
+        assert!(
+            search_document(&db, "manuals/missing.pdf", "airfield", 3)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

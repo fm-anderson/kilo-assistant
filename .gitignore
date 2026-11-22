@@ -1,5 +1,7 @@
 /target
 /manuals
+/local
 /knowledge.db*
+
 .DS_Store
 .env

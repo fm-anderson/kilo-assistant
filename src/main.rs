@@ -550,9 +550,9 @@ fn main() {
                     }
                     "--max-items" if args.get(position + 1).is_some() => {
                         max_items = match args[position + 1].parse::<usize>() {
-                            Ok(n) if (1..=50).contains(&n) => n,
+                            Ok(n) if (1..=100).contains(&n) => n,
                             _ => {
-                                eprintln!("--max-items must be between 1 and 50");
+                                eprintln!("--max-items must be between 1 and 100");
                                 std::process::exit(1);
                             }
                         };
