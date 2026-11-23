@@ -546,6 +546,69 @@ pub fn show(path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Count navigation summaries which are missing or stale and can actually be
+/// generated from the indexed text. Sections without recognizable boundaries
+/// are intentionally excluded, consistent with `generate`.
+pub fn pending_count(path: &Path) -> Result<usize, Box<dyn Error>> {
+    let db = Connection::open(path)?;
+    sql_setup(&db)?;
+    let mut pending = 0usize;
+    for (id, document) in source_documents(&db)? {
+        let pages = document_pages(&db, id)?;
+        let chapters = build_outline(&pages);
+        let signature = if chapters.is_empty() {
+            format!(
+                "document-only-v1:{}:{}",
+                document,
+                pages
+                    .iter()
+                    .map(|(number, text)| format!("{number}:{}", text.len()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        } else {
+            outline_signature(&chapters)
+        };
+        let cached: Option<String> = db.query_row(
+            "SELECT outline_signature FROM navigation_document_summaries WHERE document_id = ?1",
+            params![id], |row| row.get(0),
+        ).optional()?;
+        if cached.as_deref() != Some(&signature) {
+            pending += 1;
+        }
+        for (chapter_index, chapter) in chapters.iter().enumerate() {
+            for (section_index, section) in chapter.sections.iter().enumerate() {
+                let exists: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM navigation_section_summaries
+                     WHERE document_id=?1 AND chapter=?2 AND section=?3 AND title=?4
+                     AND start_page=?5 AND end_page=?6 AND excerpt_version=1)",
+                    params![
+                        id,
+                        i64::try_from(section.chapter)?,
+                        i64::try_from(section.section)?,
+                        &section.title,
+                        section.start_page,
+                        section.end_page
+                    ],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    continue;
+                }
+                let next = chapter.sections.get(section_index + 1).or_else(|| {
+                    chapters
+                        .get(chapter_index + 1)
+                        .and_then(|next_chapter| next_chapter.sections.first())
+                });
+                if section_excerpt(&pages, section, next).is_some() {
+                    pending += 1;
+                }
+            }
+        }
+    }
+    Ok(pending)
+}
+
 use rusqlite::OptionalExtension;
 
 #[cfg(test)]

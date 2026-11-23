@@ -88,6 +88,131 @@ impl SqliteIndex {
         Ok((documents.len(), chunks))
     }
 
+    /// Replace one complete document inside a staging database, including all
+    /// dependent FTS5 rows and navigation metadata. Never call this on the
+    /// active database: ingestion publishes only after metadata is regenerated.
+    pub(crate) fn replace_document(
+        database_path: &Path,
+        document: &PdfDocument,
+    ) -> Result<usize, Box<dyn Error>> {
+        let mut db = Connection::open(database_path)?;
+        db.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let tx = db.transaction()?;
+        let filename = document.path.file_name().ok_or("PDF has no file name")?;
+        let existing: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, path FROM documents")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (document_id, old_path) in existing {
+            if Path::new(&old_path).file_name() != Some(filename) {
+                continue;
+            }
+            let chunk_ids: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT c.id FROM chunks c JOIN pages p ON p.id = c.page_id WHERE p.document_id = ?1"
+                )?;
+                let rows = stmt.query_map([document_id], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for chunk_id in chunk_ids {
+                tx.execute("DELETE FROM context_fts WHERE rowid = ?1", [chunk_id])?;
+                tx.execute("DELETE FROM chunks_fts WHERE rowid = ?1", [chunk_id])?;
+                tx.execute("DELETE FROM context_chunks WHERE chunk_id = ?1", [chunk_id])?;
+            }
+            tx.execute(
+                "DELETE FROM chunks WHERE page_id IN (SELECT id FROM pages WHERE document_id = ?1)",
+                [document_id],
+            )?;
+            tx.execute(
+                "DELETE FROM navigation_section_summaries WHERE document_id = ?1",
+                [document_id],
+            )?;
+            tx.execute(
+                "DELETE FROM navigation_document_summaries WHERE document_id = ?1",
+                [document_id],
+            )?;
+            tx.execute("DELETE FROM pages WHERE document_id = ?1", [document_id])?;
+            tx.execute("DELETE FROM documents WHERE id = ?1", [document_id])?;
+        }
+        let path = document.path.to_string_lossy();
+        tx.execute("INSERT INTO documents (path) VALUES (?1)", [path.as_ref()])?;
+        let document_id = tx.last_insert_rowid();
+        let mut page_ids = HashMap::new();
+        for page in &document.pages {
+            tx.execute(
+                "INSERT INTO pages (document_id, page_number, text) VALUES (?1, ?2, ?3)",
+                params![document_id, page.number as i64, page.text],
+            )?;
+            page_ids.insert(page.number, tx.last_insert_rowid());
+        }
+        let chunks = chunk_document(document);
+        for chunk in &chunks {
+            let page_id = page_ids[&chunk.page_number];
+            tx.execute("INSERT INTO chunks (page_id) VALUES (?1)", [page_id])?;
+            let chunk_id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO chunks_fts (rowid, text) VALUES (?1, ?2)",
+                params![chunk_id, chunk.text],
+            )?;
+        }
+        tx.commit()?;
+        Ok(chunks.len())
+    }
+
+    /// Explicitly prune a removed document in the staged index.
+    pub(crate) fn remove_document(
+        database_path: &Path,
+        filename: &std::ffi::OsStr,
+    ) -> Result<(), Box<dyn Error>> {
+        let path: Option<String> = {
+            let db = Connection::open(database_path)?;
+            let mut stmt = db.prepare("SELECT path FROM documents")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            let names: Vec<String> = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            names
+                .into_iter()
+                .find(|path| Path::new(path).file_name() == Some(filename))
+        };
+        if let Some(path) = path {
+            // Remove using the same cleanup logic as replacement. We do not
+            // insert a replacement: empty replacement is avoided by dedicated SQL.
+            let mut db = Connection::open(database_path)?;
+            db.execute_batch("PRAGMA foreign_keys = ON")?;
+            let tx = db.transaction()?;
+            let id: i64 =
+                tx.query_row("SELECT id FROM documents WHERE path = ?1", [&path], |r| {
+                    r.get(0)
+                })?;
+            let ids: Vec<i64> = {
+                let mut stmt = tx.prepare("SELECT c.id FROM chunks c JOIN pages p ON p.id = c.page_id WHERE p.document_id = ?1")?;
+                let rows = stmt.query_map([id], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for chunk_id in ids {
+                tx.execute("DELETE FROM context_fts WHERE rowid = ?1", [chunk_id])?;
+                tx.execute("DELETE FROM chunks_fts WHERE rowid = ?1", [chunk_id])?;
+                tx.execute("DELETE FROM context_chunks WHERE chunk_id = ?1", [chunk_id])?;
+            }
+            tx.execute(
+                "DELETE FROM chunks WHERE page_id IN (SELECT id FROM pages WHERE document_id = ?1)",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM navigation_section_summaries WHERE document_id = ?1",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM navigation_document_summaries WHERE document_id = ?1",
+                [id],
+            )?;
+            tx.execute("DELETE FROM pages WHERE document_id = ?1", [id])?;
+            tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self, Box<dyn Error>> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -895,5 +1020,119 @@ mod contextual_index_tests {
                 .unwrap(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod incremental_replacement_tests {
+    use super::*;
+    use crate::knowledge::PdfPage;
+
+    #[test]
+    fn replacing_document_removes_its_old_fts_and_summaries_but_keeps_other_document() {
+        let path = std::env::temp_dir().join(format!(
+            "rhino-doc-replace-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let original = PdfDocument {
+            path: "test/one.pdf".into(),
+            pages: vec![PdfPage {
+                number: 1,
+                text: "obsoletealpha old regulation".into(),
+            }],
+        };
+        let unchanged = PdfDocument {
+            path: "test/two.pdf".into(),
+            pages: vec![PdfPage {
+                number: 1,
+                text: "untouchedbeta other regulation".into(),
+            }],
+        };
+        let mut conn = Connection::open(&path).unwrap();
+        write_database(
+            &mut conn,
+            &[original, unchanged],
+            &Terminology::default(),
+            &ConceptRules::default(),
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE navigation_document_summaries (
+                document_id INTEGER PRIMARY KEY, outline_signature TEXT NOT NULL, summary TEXT NOT NULL
+             );
+             CREATE TABLE navigation_section_summaries (
+                document_id INTEGER NOT NULL, chapter INTEGER NOT NULL, section INTEGER NOT NULL,
+                title TEXT NOT NULL, start_page INTEGER NOT NULL, end_page INTEGER NOT NULL,
+                summary TEXT NOT NULL, excerpt_version INTEGER NOT NULL DEFAULT 0,
+                excerpt_truncated INTEGER, PRIMARY KEY (document_id,chapter,section)
+             );
+             INSERT INTO navigation_document_summaries (document_id,outline_signature,summary)
+               SELECT id,'old','old summary' FROM documents;
+             INSERT INTO navigation_section_summaries (document_id,chapter,section,title,start_page,end_page,summary)
+               SELECT id,1,1,'Old',1,1,'old section' FROM documents;
+             INSERT INTO context_chunks (chunk_id,context)
+               SELECT id,'old context' FROM chunks;
+             INSERT INTO context_fts (rowid,context)
+               SELECT id,'old context' FROM chunks;"
+        ).unwrap();
+        drop(conn);
+        let changed = PdfDocument {
+            path: "test/one.pdf".into(),
+            pages: vec![PdfPage {
+                number: 1,
+                text: "currentgamma updated regulation".into(),
+            }],
+        };
+        assert_eq!(SqliteIndex::replace_document(&path, &changed).unwrap(), 1);
+        let db = Connection::open(&path).unwrap();
+        let scalar = |query: &str| -> i64 { db.query_row(query, [], |row| row.get(0)).unwrap() };
+        assert_eq!(scalar("SELECT COUNT(*) FROM documents"), 2);
+        assert_eq!(scalar("SELECT COUNT(*) FROM chunks"), 2);
+        assert_eq!(
+            scalar("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'obsoletealpha'"),
+            0
+        );
+        assert_eq!(
+            scalar("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'currentgamma'"),
+            1
+        );
+        assert_eq!(
+            scalar("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'untouchedbeta'"),
+            1
+        );
+        assert_eq!(scalar("SELECT COUNT(*) FROM context_chunks"), 1);
+        assert_eq!(scalar("SELECT COUNT(*) FROM context_fts"), 1);
+        assert_eq!(
+            scalar("SELECT COUNT(*) FROM navigation_document_summaries"),
+            1
+        );
+        assert_eq!(
+            scalar("SELECT COUNT(*) FROM navigation_section_summaries"),
+            1
+        );
+        assert_eq!(
+            scalar(
+                "SELECT COUNT(*) FROM navigation_document_summaries s JOIN documents d ON d.id=s.document_id WHERE d.path='test/two.pdf'"
+            ),
+            1
+        );
+        assert_eq!(
+            scalar(
+                "SELECT COUNT(*) FROM navigation_document_summaries s JOIN documents d ON d.id=s.document_id WHERE d.path='test/one.pdf'"
+            ),
+            0
+        );
+        assert_eq!(
+            scalar(
+                "SELECT COUNT(*) FROM pages p JOIN documents d ON d.id=p.document_id WHERE d.path='test/two.pdf' AND p.text='untouchedbeta other regulation'"
+            ),
+            1
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 }

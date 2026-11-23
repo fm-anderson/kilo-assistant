@@ -2,6 +2,7 @@ mod bot;
 mod context_eval;
 mod document_map;
 mod document_summary;
+mod ingestion;
 mod knowledge;
 mod llm;
 mod navigation;
@@ -22,6 +23,16 @@ fn main() {
     };
 
     match command {
+        "ingest" | "--ingest" => {
+            if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+                println!("{}", ingestion::usage());
+                return;
+            }
+            if let Err(error) = ingestion::run(&args) {
+                eprintln!("Ingestion failed: {error}");
+                std::process::exit(1);
+            }
+        }
         "--mock-daemon" => {
             if args.len() != 2 {
                 eprintln!("Usage: signal-knowledge-bot --mock-daemon <socket-path>");
