@@ -1,8 +1,10 @@
+mod mock_daemon;
 mod protocol;
 mod socket;
 
 #[cfg(test)]
 mod tests;
 
+pub use mock_daemon::run_mock_daemon;
 pub use protocol::parse_signal_notification;
-pub use socket::{run_mock_daemon, run_socket_client};
+pub use socket::run_socket_client;

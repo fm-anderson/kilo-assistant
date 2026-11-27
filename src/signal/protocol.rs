@@ -107,7 +107,7 @@ pub(super) fn read_send_ack(
         let response: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        // preserve notifications arriving before acknowledgment.
+        // Preserve notifications arriving before acknowledgment.
         if response["method"] == "receive" {
             if response.pointer("/params/envelope/dataMessage").is_some() {
                 let message = parse_signal_notification(&line).ok_or_else(|| {
