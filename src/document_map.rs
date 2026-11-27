@@ -67,10 +67,6 @@ fn clean_spaces(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// Accept only top-level numbered sections (2.27.), never paragraph numbers (2.27.1.).
-// The text after the label may contain an explanatory sentence; only its heading
-// clause is retained. A bare numbered requirement is not necessarily a heading,
-// so the output remains an extraction-derived candidate until reviewed.
 pub(crate) fn section_heading(line: &str) -> Option<(usize, usize, String)> {
     let line = line.trim();
     if line.len() > 400 || line.contains("....") {
@@ -144,8 +140,6 @@ fn chapter_heading(line: &str) -> Option<(usize, Option<String>)> {
 }
 
 fn find_body_start(pages: &[(i64, String)]) -> i64 {
-    // A contents page can contain both "CHAPTER 1" and "1.1.". Inspect enough
-    // front matter to locate the *body* occurrence, including in short PDFs.
     let first_page = pages.first().map(|(page, _)| *page).unwrap_or(1);
     let early_limit = first_page + 40;
     let chapter_starts: Vec<i64> = pages
@@ -180,9 +174,6 @@ pub(crate) fn build_outline(pages: &[(i64, String)]) -> Vec<Chapter> {
     };
     let body_start = find_body_start(pages);
 
-    // For numbered DAF instructions, N.1 is a reliable chapter anchor. A
-    // reference to "CHAPTER 12" or "4.13." elsewhere must never pull a
-    // chapter boundary backwards, as the previous implementation did.
     let mut chapter_starts = BTreeMap::<usize, i64>::new();
     for (page, text) in pages.iter().filter(|(page, _)| *page >= body_start) {
         for line in text.lines() {
@@ -194,8 +185,6 @@ pub(crate) fn build_outline(pages: &[(i64, String)]) -> Vec<Chapter> {
         }
     }
 
-    // Ensure the chapters occur in document order. A stray reference to an
-    // earlier section is discarded instead of being used as an anchor.
     let mut starts = Vec::<(usize, i64)>::new();
     let mut previous_page = 0;
     for (chapter, page) in chapter_starts {
@@ -238,9 +227,7 @@ pub(crate) fn build_outline(pages: &[(i64, String)]) -> Vec<Chapter> {
         for (section_position, (section, (page, section_title))) in
             ordered_sections.iter().enumerate()
         {
-            // The next section may begin halfway through a page, so include
-            // that shared page. This is an inclusive navigation range, not a
-            // claim about the exact paragraph boundary.
+            // The next section may begin halfway through a page, so include that shared page.
             let end_page = ordered_sections
                 .get(section_position + 1)
                 .map(|(_, (next_page, _))| *next_page)
@@ -379,7 +366,6 @@ mod tests {
         assert_eq!(outline.len(), 3);
         assert_eq!((outline[0].start_page, outline[0].end_page), (13, 14));
         assert_eq!((outline[1].start_page, outline[1].end_page), (15, 19));
-        // Sections 2.1 and 2.4 both start on page 15, so 2.1 ends there.
         assert_eq!(
             (
                 outline[1].sections[0].start_page,

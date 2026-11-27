@@ -1,0 +1,73 @@
+use super::{load_answering_instructions, load_language_model};
+use crate::{answering, bot, knowledge, signal};
+use std::path::Path;
+use std::time::Instant;
+
+pub(crate) fn mock_daemon(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: signal-knowledge-bot --mock-daemon <socket-path>");
+        std::process::exit(1);
+    }
+
+    if let Err(error) = signal::run_mock_daemon(Path::new(&args[1])) {
+        eprintln!("Mock daemon error: {error}");
+        std::process::exit(1);
+    }
+}
+
+pub(crate) fn socket_client(args: &[String]) {
+    if args.len() != 3 {
+        eprintln!("Usage: signal-knowledge-bot --socket-client <socket-path> <database.db>");
+        std::process::exit(1);
+    }
+
+    let instructions = load_answering_instructions();
+
+    let index = match knowledge::SqliteIndex::open(Path::new(&args[2])) {
+        Ok(index) => index,
+        Err(error) => {
+            eprintln!("Failed to open index: {error}");
+            std::process::exit(1);
+        }
+    };
+
+    let model = load_language_model();
+
+    let result = signal::run_socket_client(Path::new(&args[1]), |incoming| {
+        bot::handle_message_with_answer(incoming, |question| {
+            let started = Instant::now();
+            let result = answering::answer(&index, model.as_ref(), question, &instructions)
+                .map(|answer| answer.text)
+                .map_err(std::io::Error::other);
+
+            eprintln!(
+                "Retrieval and answer stage: {:.2}s",
+                started.elapsed().as_secs_f64()
+            );
+
+            result
+        })
+    });
+
+    if let Err(error) = result {
+        eprintln!("Socket client error: {error}");
+        std::process::exit(1);
+    }
+}
+
+pub(crate) fn signal_json(args: &[String]) {
+    let raw_json = args[1..].join(" ");
+
+    match signal::parse_signal_notification(&raw_json) {
+        Some(incoming) => {
+            let outgoing = bot::handle_message(&incoming);
+
+            println!("Destination: {:?}", outgoing.destination);
+            println!("Reply: {}", outgoing.text);
+        }
+        None => {
+            eprintln!("Invalid or unsupported Signal notification");
+            std::process::exit(1);
+        }
+    }
+}

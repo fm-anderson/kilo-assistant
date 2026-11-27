@@ -56,8 +56,6 @@ pub fn sections(db: &Connection, document: &str) -> io::Result<Vec<Section>> {
     if !table_exists(db, "navigation_section_summaries").map_err(io::Error::other)? {
         return Ok(Vec::new());
     }
-    // Only section-aware summaries are eligible for navigation. No implicit
-    // fallback to older, page-prefix summaries.
     let mut stmt = db
         .prepare(
             "SELECT s.chapter, s.section, s.title, s.start_page, s.end_page,
@@ -101,8 +99,6 @@ pub fn read_page(db: &Connection, document: &str, page: usize) -> io::Result<Opt
     .map_err(io::Error::other)
 }
 
-/// Rank primary FTS5 chunks inside one approved document, then return
-/// distinct ORIGINAL PDF pages. No generated summary text is returned.
 pub fn search_document(
     db: &Connection,
     document: &str,
@@ -112,7 +108,6 @@ pub fn search_document(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    // Quoted tokens prevent user text from becoming FTS5 query operators.
     let terms: Vec<String> = question
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| word.chars().count() >= 3)
