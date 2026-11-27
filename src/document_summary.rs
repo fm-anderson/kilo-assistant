@@ -1,10 +1,10 @@
 use crate::document_map::{Chapter, Section, build_outline, section_heading};
+use crate::llm::StructuredGenerator;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use std::error::Error;
 use std::io;
 use std::path::Path;
-use std::process::Command;
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"],"additionalProperties":false}"#;
 
@@ -63,8 +63,8 @@ fn sql_setup(db: &Connection) -> rusqlite::Result<()> {
 // Retry a structurally invalid or low-quality model response once. Process
 // failures still surface as errors: these typically indicate a configuration
 // problem rather than a response that a second prompt can correct.
-fn generate_agy(
-    model: &str,
+fn generate_summary(
+    generator: &impl StructuredGenerator,
     prompt: &str,
     min_words: usize,
 ) -> Result<Option<String>, Box<dyn Error>> {
@@ -80,49 +80,42 @@ fn generate_agy(
             );
             &retry_prompt
         };
-        let output = Command::new("agy")
-            .args([
-                "--print",
-                active_prompt,
-                "--model",
-                model,
-                "--output-format",
-                "json",
-                "--json-schema",
-                SCHEMA,
-                "--disable-slash-commands",
-                "--print-timeout",
-                "120s",
-            ])
-            .output()?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(io::Error::other(format!(
-                "agy exited with {}: {}",
-                output.status,
-                stderr.chars().take(300).collect::<String>()
-            ))
-            .into());
-        }
-        match parse_agy_summary(&output.stdout, min_words) {
-            Ok(summary) => return Ok(Some(summary)),
-            Err(error) => eprintln!("Invalid agy summary (attempt {}/2): {error}", attempt + 1),
+        let result = generator.generate_json(active_prompt, SCHEMA);
+        match result {
+            Ok(response) => match parse_summary_value(&response, min_words) {
+                Ok(summary) => return Ok(Some(summary)),
+                Err(error) => eprintln!(
+                    "Invalid navigation summary (attempt {}/2): {error}",
+                    attempt + 1
+                ),
+            },
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                eprintln!("Invalid model JSON (attempt {}/2): {error}", attempt + 1);
+            }
+            Err(error) => return Err(error.into()),
         }
     }
     // An invalid response must never be written into the navigation tables.
     Ok(None)
 }
 
+#[cfg(test)]
 fn parse_agy_summary(bytes: &[u8], min_words: usize) -> Result<String, Box<dyn Error>> {
     let envelope: Value = serde_json::from_slice(bytes)?;
     if envelope.get("status").and_then(Value::as_str) != Some("SUCCESS") {
         return Err(io::Error::other("agy returned a non-success response").into());
     }
-    let summary = envelope
+    let value = envelope
         .get("structured_output")
-        .and_then(|value| value.get("summary"))
+        .ok_or_else(|| io::Error::other("agy response missing structured_output"))?;
+    parse_summary_value(value, min_words)
+}
+
+fn parse_summary_value(value: &Value, min_words: usize) -> Result<String, Box<dyn Error>> {
+    let summary = value
+        .get("summary")
         .and_then(Value::as_str)
-        .ok_or_else(|| io::Error::other("agy response missing structured_output.summary"))?
+        .ok_or_else(|| io::Error::other("Response missing summary string"))?
         .trim();
     if summary.contains("```") || summary.starts_with('{') || summary.starts_with('[') {
         return Err(io::Error::other("summary must be plain prose").into());
@@ -277,7 +270,7 @@ fn section_excerpt(
 
 pub fn generate(
     path: &Path,
-    model: &str,
+    generator: &impl StructuredGenerator,
     max_items: usize,
     document_filter: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
@@ -365,7 +358,7 @@ pub fn generate(
                      Write plain prose only in the summary field. Do not include JSON, Markdown, code fences or field names.\n\nDocument: {document}\n\nOutline:\n{signature}"
                 )
             };
-            let Some(summary) = generate_agy(model, &prompt, 20)? else {
+            let Some(summary) = generate_summary(generator, &prompt, 20)? else {
                 eprintln!("Skipping document summary for {document}: two invalid responses");
                 continue;
             };
@@ -432,7 +425,7 @@ pub fn generate(
                     excerpt.truncated,
                     excerpt.text
                 );
-                let Some(summary) = generate_agy(model, &prompt, 15)? else {
+                let Some(summary) = generate_summary(generator, &prompt, 15)? else {
                     eprintln!(
                         "Skipping {document} {}.{}: two invalid responses",
                         section.chapter, section.section
@@ -613,8 +606,35 @@ use rusqlite::OptionalExtension;
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_agy_summary, section_excerpt};
+    use super::{StructuredGenerator, generate_summary, parse_agy_summary, section_excerpt};
     use crate::document_map::{Section, build_outline};
+    use serde_json::Value;
+    use std::io;
+
+    #[test]
+    fn navigation_summaries_validate_provider_independently() {
+        use std::cell::Cell;
+        struct FakeGenerator(Cell<usize>);
+        impl StructuredGenerator for FakeGenerator {
+            fn generate_json(&self, prompt: &str, schema: &str) -> io::Result<Value> {
+                assert!(schema.contains("summary"));
+                assert!(prompt.contains("vehicle"));
+                let count = self.0.get();
+                self.0.set(count + 1);
+                if count == 0 {
+                    Ok(serde_json::json!({"summary": "Too short"}))
+                } else {
+                    Ok(
+                        serde_json::json!({"summary": "This document describes government vehicle operations and identifies operational responsibilities, maintenance reporting requirements, and relevant procedures used by authorized personnel."}),
+                    )
+                }
+            }
+        }
+        let fake = FakeGenerator(Cell::new(0));
+        let result = generate_summary(&fake, "Summarize vehicle operations", 15).unwrap();
+        assert!(result.is_some());
+        assert_eq!(fake.0.get(), 2);
+    }
 
     #[test]
     fn rejects_unstructured_or_short_summaries() {

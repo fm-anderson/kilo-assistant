@@ -144,7 +144,7 @@ pub(super) fn http_error(
         details.push(format!("Retry-After: {}", diagnostic_text(value, key)));
     }
 
-    io::Error::other(details.join(" | "))
+    super::retry::http_failure(status, retry_after, details.join(" | "))
 }
 
 fn diagnostic_text(text: &str, key: &str) -> String {

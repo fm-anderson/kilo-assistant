@@ -1,6 +1,6 @@
 use super::LanguageModel;
 use reqwest::blocking::Client;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER};
 use serde::Deserialize;
 use std::io;
 use std::time::Duration;
@@ -75,6 +75,10 @@ impl LanguageModel for Groq {
             .map_err(request_error)?;
 
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
 
         if !status.is_success() {
             let explanation = match status.as_u16() {
@@ -87,10 +91,11 @@ impl LanguageModel for Groq {
                 _ => "request failed",
             };
 
-            return Err(io::Error::other(format!(
-                "Groq HTTP {}: {explanation}",
-                status.as_u16()
-            )));
+            return Err(super::retry::http_failure(
+                status.as_u16(),
+                retry_after,
+                format!("Groq HTTP {}: {explanation}", status.as_u16()),
+            ));
         }
 
         let bytes = response.bytes().map_err(request_error)?;

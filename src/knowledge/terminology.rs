@@ -40,7 +40,7 @@ impl Terminology {
         for (alias, expansions) in &self.aliases {
             let alias_words = words(alias);
 
-            // only expand if present in the question.
+            // Only expand if present in the question.
             if !contains_phrase(&question_words, &alias_words) {
                 continue;
             }
@@ -71,8 +71,8 @@ impl Terminology {
     }
 }
 
-// normalize text into lowercase words.
-// hyphens and punctuation are word boundaries.
+// Normalize text into lowercase words.
+// Hyphens and punctuation are word boundaries.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|character: char| !character.is_alphanumeric())

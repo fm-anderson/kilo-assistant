@@ -29,7 +29,7 @@ pub fn load_model() -> io::Result<Box<dyn LanguageModel>> {
                 .ok_or_else(|| invalid("OPENROUTER_KEY is required for OpenRouter"))?;
 
             let model = setting(&values, "OPENROUTER_MODEL")?
-                .unwrap_or_else(|| "google/gemma-4-31b-it:free".to_string());
+                .unwrap_or_else(|| "baidu/ernie-5.5-flash-preview:free".to_string());
 
             let openrouter = OpenRouter::new(&key, model.clone())?;
 
@@ -72,4 +72,9 @@ fn setting(values: &HashMap<String, String>, name: &str) -> io::Result<Option<St
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+pub(super) fn generation_key(name: &str) -> io::Result<String> {
+    let values = read_dotenv()?;
+    setting(&values, name)?.ok_or_else(|| invalid(&format!("{name} is required for ingestion")))
 }

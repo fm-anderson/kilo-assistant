@@ -1,7 +1,9 @@
 mod agy;
 mod groq;
 mod openrouter;
+mod retry;
 mod settings;
+mod structured;
 
 #[cfg(test)]
 mod tests;
@@ -10,6 +12,7 @@ use std::io;
 use std::path::Path;
 
 pub use settings::load_model;
+pub use structured::{ConfiguredGenerator, StructuredGenerator};
 
 pub(crate) const NO_EVIDENCE: &str = "I cannot find the answer in the authorized documents.";
 
@@ -63,7 +66,7 @@ pub fn answer_question<'a>(
         .collect();
 
     // JSON keeps metadata and page text in separate fields and escapes
-    // quotes/newlines without changing the underlying source text.
+    // quotes/newlines without changing the source text.
     let input = serde_json::to_string_pretty(&serde_json::json!({
         "user_request": question,
         "sources": blocks

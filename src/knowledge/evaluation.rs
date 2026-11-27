@@ -74,8 +74,36 @@ fn print_summary(
     );
 }
 
-pub fn run_evaluation(directory: &Path, cases_path: &Path) -> Result<(), Box<dyn Error>> {
-    let content = fs::read_to_string(cases_path)?;
+#[derive(Default)]
+struct EvaluationTotals {
+    cases_with_hits: usize,
+    complete_cases: usize,
+    total_expected: usize,
+    total_found: usize,
+}
+
+impl EvaluationTotals {
+    fn record(&mut self, hits: usize, expected: usize) {
+        self.cases_with_hits += usize::from(hits > 0);
+        self.complete_cases += usize::from(hits == expected);
+        self.total_expected += expected;
+        self.total_found += hits;
+    }
+
+    fn print(&self, title: &str, questions: usize) {
+        print_summary(
+            title,
+            questions,
+            self.cases_with_hits,
+            self.complete_cases,
+            self.total_found,
+            self.total_expected,
+        );
+    }
+}
+
+fn load_suite(path: &Path) -> Result<EvaluationSuite, Box<dyn Error>> {
+    let content = fs::read_to_string(path)?;
     let suite: EvaluationSuite = serde_json::from_str(&content)?;
 
     if suite.cases.is_empty() {
@@ -85,29 +113,38 @@ pub fn run_evaluation(directory: &Path, cases_path: &Path) -> Result<(), Box<dyn
         )
         .into());
     }
+    Ok(suite)
+}
+
+fn validate_case(case: &EvaluationCase) -> Result<(), Box<dyn Error>> {
+    if case.question.trim().is_empty() || case.expected_pages.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Every evaluation case needs a question and expected pages",
+        )
+        .into());
+    }
+
+    let unique: HashSet<&ExpectedPage> = case.expected_pages.iter().collect();
+    if unique.len() != case.expected_pages.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Duplicate expected page in evaluation case",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub fn run_evaluation(directory: &Path, cases_path: &Path) -> Result<(), Box<dyn Error>> {
+    let suite = load_suite(cases_path)?;
 
     let documents = load_pdf_directory(directory)?;
     let terminology = Terminology::load_optional(directory)?;
 
-    // validate reference pages before calculating metrics.
+    // Validate reference pages before calculating metrics.
     for case in &suite.cases {
-        if case.question.trim().is_empty() || case.expected_pages.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Every evaluation case needs a question and expected pages",
-            )
-            .into());
-        }
-
-        let unique: HashSet<&ExpectedPage> = case.expected_pages.iter().collect();
-
-        if unique.len() != case.expected_pages.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Duplicate expected page in evaluation case",
-            )
-            .into());
-        }
+        validate_case(case)?;
 
         for expected in &case.expected_pages {
             let exists = documents.iter().any(|document| {
@@ -132,10 +169,7 @@ pub fn run_evaluation(directory: &Path, cases_path: &Path) -> Result<(), Box<dyn
         }
     }
 
-    let mut cases_with_hits = 0;
-    let mut complete_cases = 0;
-    let mut total_expected = 0;
-    let mut total_found = 0;
+    let mut totals = EvaluationTotals::default();
 
     for (index, case) in suite.cases.iter().enumerate() {
         let expanded = terminology.expand(&case.question);
@@ -144,16 +178,7 @@ pub fn run_evaluation(directory: &Path, cases_path: &Path) -> Result<(), Box<dyn
 
         let hits = count_hits(&case.expected_pages, &context.pages);
 
-        if hits > 0 {
-            cases_with_hits += 1;
-        }
-
-        if hits == case.expected_pages.len() {
-            complete_cases += 1;
-        }
-
-        total_expected += case.expected_pages.len();
-        total_found += hits;
+        totals.record(hits, case.expected_pages.len());
 
         println!("\n{}. {}", index + 1, case.question);
         println!(
@@ -176,57 +201,20 @@ pub fn run_evaluation(directory: &Path, cases_path: &Path) -> Result<(), Box<dyn
         }
     }
 
-    print_summary(
-        "Retrieval evaluation summary",
-        suite.cases.len(),
-        cases_with_hits,
-        complete_cases,
-        total_found,
-        total_expected,
-    );
+    totals.print("Retrieval evaluation summary", suite.cases.len());
 
     Ok(())
 }
 
 pub fn run_index_evaluation(database_path: &Path, cases_path: &Path) -> Result<(), Box<dyn Error>> {
-    let content = fs::read_to_string(cases_path)?;
-    let suite: EvaluationSuite = serde_json::from_str(&content)?;
-
-    if suite.cases.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Evaluation suite contains no questions",
-        )
-        .into());
-    }
+    let suite = load_suite(cases_path)?;
 
     let index = SqliteIndex::open(database_path)?;
 
-    let mut cases_with_hits = 0;
-    let mut complete_cases = 0;
-    let mut total_expected = 0;
-    let mut total_found = 0;
+    let mut totals = EvaluationTotals::default();
 
     for (number, case) in suite.cases.iter().enumerate() {
-        if case.question.trim().is_empty() || case.expected_pages.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Every case needs a question and expected pages",
-            )
-            .into());
-        }
-
-        let unique_expected: HashSet<_> = case
-            .expected_pages
-            .iter()
-            .map(|page| (&page.document, page.page))
-            .collect();
-
-        if unique_expected.len() != case.expected_pages.len() {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "Duplicate expected page").into(),
-            );
-        }
+        validate_case(case)?;
 
         let results = index.search(&case.question, MAX_PAGES, MAX_CONTEXT_CHARS)?;
 
@@ -247,16 +235,7 @@ pub fn run_index_evaluation(database_path: &Path, cases_path: &Path) -> Result<(
             .filter(|expected| selected.contains(&(expected.document.clone(), expected.page)))
             .count();
 
-        if hits > 0 {
-            cases_with_hits += 1;
-        }
-
-        if hits == case.expected_pages.len() {
-            complete_cases += 1;
-        }
-
-        total_expected += case.expected_pages.len();
-        total_found += hits;
+        totals.record(hits, case.expected_pages.len());
 
         println!("\n{}. {}", number + 1, case.question);
         println!(
@@ -270,8 +249,7 @@ pub fn run_index_evaluation(database_path: &Path, cases_path: &Path) -> Result<(
         );
 
         if hits < case.expected_pages.len() {
-            // Diagnostic only: inspect deeper rankings without
-            // the normal page limit or context-budget restriction.
+            // Inspect deeper rankings without page limit or context-budget restriction.
             let deeper = index.search(&case.question, 25, usize::MAX)?;
 
             for expected in &case.expected_pages {
@@ -310,14 +288,44 @@ pub fn run_index_evaluation(database_path: &Path, cases_path: &Path) -> Result<(
         }
     }
 
-    print_summary(
-        "SQLite retrieval evaluation",
-        suite.cases.len(),
-        cases_with_hits,
-        complete_cases,
-        total_found,
-        total_expected,
-    );
+    totals.print("SQLite retrieval evaluation", suite.cases.len());
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EvaluationCase, EvaluationTotals, ExpectedPage, validate_case};
+
+    #[test]
+    fn shared_case_validation_rejects_empty_and_duplicate_evidence() {
+        let page = ExpectedPage {
+            document: "manual.pdf".into(),
+            page: 3,
+        };
+        let mut case = EvaluationCase {
+            question: " ".into(),
+            expected_pages: vec![page],
+        };
+        assert!(validate_case(&case).is_err());
+        case.question = "Where is the procedure?".into();
+        assert!(validate_case(&case).is_ok());
+        case.expected_pages.push(ExpectedPage {
+            document: "manual.pdf".into(),
+            page: 3,
+        });
+        assert!(validate_case(&case).is_err());
+    }
+
+    #[test]
+    fn totals_track_partial_and_complete_evidence() {
+        let mut totals = EvaluationTotals::default();
+        totals.record(1, 2);
+        totals.record(2, 2);
+        totals.record(0, 1);
+        assert_eq!(totals.cases_with_hits, 2);
+        assert_eq!(totals.complete_cases, 1);
+        assert_eq!(totals.total_found, 3);
+        assert_eq!(totals.total_expected, 5);
+    }
 }

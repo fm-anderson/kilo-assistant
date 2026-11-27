@@ -192,7 +192,7 @@ pub fn search_pages<'a>(
 
     let mut ranked: Vec<(usize, usize)> = page_scores.into_iter().collect();
 
-    // highest score first; page number breaks ties.
+    // Highest score first; page number breaks ties.
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     ranked

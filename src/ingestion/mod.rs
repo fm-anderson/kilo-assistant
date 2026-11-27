@@ -20,12 +20,13 @@ struct Options {
     source: PathBuf,
     database: PathBuf,
     model: String,
+    provider: String,
     rebuild: bool,
     prune: bool,
 }
 
 pub fn usage() -> &'static str {
-    "Usage: signal-knowledge-bot ingest <pdf-directory> <database.db> [--model MODEL] [--rebuild] [--prune]"
+    "Usage: signal-knowledge-bot ingest <pdf-directory> <database.db> [--provider agy|groq|openrouter] [--model MODEL] [--rebuild] [--prune]"
 }
 
 fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
@@ -36,25 +37,39 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
         source: PathBuf::from(&args[1]),
         database: PathBuf::from(&args[2]),
         model: "gemini-3.8-flash-low".to_owned(),
+        provider: "agy".to_owned(),
         rebuild: false,
         prune: false,
     };
     let mut pos = 3;
+    let mut explicitly_selected_model = false;
     while pos < args.len() {
         match args[pos].as_str() {
             "--rebuild" => opts.rebuild = true,
             "--prune" => opts.prune = true,
+            "--provider" => {
+                let value = args.get(pos + 1).ok_or("Missing value for --provider")?;
+                if !matches!(value.as_str(), "agy" | "groq" | "openrouter") {
+                    return Err("--provider must be agy, groq, or openrouter".into());
+                }
+                opts.provider.clone_from(value);
+                pos += 1;
+            }
             "--model" => {
                 let value = args.get(pos + 1).ok_or("Missing value for --model")?;
                 if value.trim().is_empty() || value.starts_with("--") {
                     return Err("Invalid model name".into());
                 }
                 opts.model.clone_from(value);
+                explicitly_selected_model = true;
                 pos += 1;
             }
             other => return Err(format!("Unknown option: {other}. {}", usage()).into()),
         }
         pos += 1;
+    }
+    if opts.provider != "agy" && !explicitly_selected_model {
+        return Err("--model is required when using Groq or OpenRouter for ingestion".into());
     }
     if opts.source == opts.database {
         return Err("PDF directory and database cannot be the same path".into());
@@ -101,7 +116,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
 
     recover(&stage, &options.database, baseline, &target_json)?;
-    // If cleanup return to the current version, don't make an staging copy or regenerate metadata
+    // If cleanup returned us to the current version, don't make a staging copy or regenerate metadata.
     if !options.rebuild
         && active_exists
         && !stage.exists()
@@ -124,7 +139,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         &removed,
         active_exists,
     )?;
-    generation::complete(&stage, &options.model)?;
+    generation::complete(&stage, &options.provider, &options.model)?;
 
     validate(&stage, &target)?;
     if snapshot(&options.source)? != target {
@@ -144,7 +159,6 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn parses_options() {
         let args: Vec<String> = [
@@ -157,6 +171,28 @@ mod tests {
         assert!(parsed.prune);
         assert!(!parsed.rebuild);
         assert_eq!(parsed.model, "testing");
+        assert_eq!(parsed.provider, "agy");
+        let with_provider = [
+            "ingest",
+            "manuals",
+            "data.db",
+            "--provider",
+            "groq",
+            "--model",
+            "custom",
+        ];
+        let args: Vec<String> = with_provider.iter().map(|s| s.to_string()).collect();
+        assert_eq!(parse(&args).unwrap().provider, "groq");
+        let bad: Vec<String> = ["ingest", "manuals", "data.db", "--provider", "unknown"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse(&bad).is_err());
+        let missing_model: Vec<String> = ["ingest", "manuals", "data.db", "--provider", "groq"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse(&missing_model).is_err());
         assert!(parse(&["ingest".into()]).is_err());
         assert!(parse(&["ingest".into(), "src".into(), "db".into(), "--model".into()]).is_err());
     }

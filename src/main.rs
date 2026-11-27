@@ -305,16 +305,26 @@ fn main() {
         "--contextualize-index" => {
             if args.len() < 2 {
                 eprintln!(
-                    "Usage: signal-knowledge-bot --contextualize-index <database.db> [--model MODEL] [--max-pages N]"
+                    "Usage: signal-knowledge-bot --contextualize-index <database.db> [--provider agy|groq|openrouter] [--model MODEL] [--max-pages N]"
                 );
                 std::process::exit(1);
             }
             let path = Path::new(&args[1]);
+            let mut provider = "agy";
             let mut model = "gemini-3.8-flash-low";
             let mut max_pages = 10usize;
+            let mut explicit_model = false;
             let mut position = 2;
             while position < args.len() {
                 match args[position].as_str() {
+                    "--provider" => {
+                        let Some(value) = args.get(position + 1) else {
+                            eprintln!("Missing value for --provider");
+                            std::process::exit(1);
+                        };
+                        provider = value;
+                        position += 2;
+                    }
                     "--model" => {
                         let Some(value) = args.get(position + 1) else {
                             eprintln!("Missing value for --model");
@@ -325,6 +335,7 @@ fn main() {
                             std::process::exit(1);
                         }
                         model = value;
+                        explicit_model = true;
                         position += 2;
                     }
                     "--max-pages" => {
@@ -352,7 +363,18 @@ fn main() {
                 "Contextualizing {} using {model} (up to {max_pages} pages)",
                 path.display()
             );
-            match knowledge::SqliteIndex::contextualize_with_agy(path, model, max_pages) {
+            if provider != "agy" && !explicit_model {
+                eprintln!("--model is required with Groq and OpenRouter");
+                std::process::exit(1);
+            }
+            let generator = match llm::ConfiguredGenerator::new(provider, model) {
+                Ok(generator) => generator,
+                Err(error) => {
+                    eprintln!("Invalid generation provider: {error}");
+                    std::process::exit(1);
+                }
+            };
+            match knowledge::SqliteIndex::contextualize(path, &generator, max_pages) {
                 Ok((pages, chunks)) => {
                     println!("Complete: {pages} PDF pages, {chunks} chunks contextualized");
                     println!("Elapsed: {:.2}s", started.elapsed().as_secs_f64());
@@ -541,18 +563,25 @@ fn main() {
         "--summarize-documents" => {
             if args.len() < 2 {
                 eprintln!(
-                    "Usage: signal-knowledge-bot --summarize-documents <database.db> [--model MODEL] [--max-items N] [--document DOCUMENT]"
+                    "Usage: signal-knowledge-bot --summarize-documents <database.db> [--provider agy|groq|openrouter] [--model MODEL] [--max-items N] [--document DOCUMENT]"
                 );
                 std::process::exit(1);
             }
+            let mut provider = "agy";
             let mut model = "gemini-3.8-flash-low";
             let mut max_items = 5usize;
+            let mut explicit_model = false;
             let mut document_filter: Option<&str> = None;
             let mut position = 2;
             while position < args.len() {
                 match args[position].as_str() {
+                    "--provider" if args.get(position + 1).is_some() => {
+                        provider = &args[position + 1];
+                        position += 2;
+                    }
                     "--model" if args.get(position + 1).is_some() => {
                         model = &args[position + 1];
+                        explicit_model = true;
                         position += 2;
                     }
                     "--document" if args.get(position + 1).is_some() => {
@@ -579,9 +608,23 @@ fn main() {
                 eprintln!("Invalid model name");
                 std::process::exit(1);
             }
-            if let Err(error) =
-                document_summary::generate(Path::new(&args[1]), model, max_items, document_filter)
-            {
+            if provider != "agy" && !explicit_model {
+                eprintln!("--model is required with Groq and OpenRouter");
+                std::process::exit(1);
+            }
+            let generator = match llm::ConfiguredGenerator::new(provider, model) {
+                Ok(generator) => generator,
+                Err(error) => {
+                    eprintln!("Invalid generation provider: {error}");
+                    std::process::exit(1);
+                }
+            };
+            if let Err(error) = document_summary::generate(
+                Path::new(&args[1]),
+                &generator,
+                max_items,
+                document_filter,
+            ) {
                 eprintln!("Summary generation failed: {error}");
                 std::process::exit(1);
             }

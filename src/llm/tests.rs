@@ -341,3 +341,32 @@ fn openrouter_http_errors_show_selected_details_and_redact_key() {
     assert!(non_json.contains("OpenRouter HTTP 503"));
     assert!(!non_json.contains("<html>"));
 }
+
+#[test]
+fn openrouter_accepts_complete_answers_and_rejects_invalid_results() {
+    use super::openrouter::parse_response as parse_openrouter_response;
+
+    let valid = br#"{
+        "model":"example/model",
+        "choices":[{
+            "message":{"content":"  Supported answer.  "},
+            "finish_reason":"stop"
+        }],
+        "usage":{"prompt_tokens":15,"completion_tokens":5,"total_tokens":20}
+    }"#;
+    assert_eq!(
+        parse_openrouter_response(valid).unwrap(),
+        "Supported answer."
+    );
+
+    for invalid in [
+        &b"not json"[..],
+        &br#"{"choices":[]}"#[..],
+        &br#"{"choices":[{"message":{"content":"Partial"},"finish_reason":"length"}]}"#[..],
+        &br#"{"choices":[{"message":{"content":"   "},"finish_reason":"stop"}]}"#[..],
+        &br#"{"choices":[{"message":{"content":null},"finish_reason":"tool_calls"}]}"#[..],
+        &br#"{"error":{"message":"Provider failed"},"choices":[{"message":{"content":"Ignore me"},"finish_reason":"stop"}]}"#[..],
+    ] {
+        assert!(parse_openrouter_response(invalid).is_err());
+    }
+}
