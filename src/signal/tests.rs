@@ -37,7 +37,7 @@ fn group_messages_reply_to_group() {
     );
 
     let mut buffer = Vec::new();
-    write_signal_reply(&mut buffer, "mock-account", &reply, 42).unwrap();
+    write_signal_reply(&mut buffer, Some("+15550000099"), &reply, 42).unwrap();
 
     let request: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
 
@@ -156,7 +156,7 @@ fn sends_signal_reply_over_socket() {
         text: "pong".to_string(),
     };
 
-    write_signal_reply(&mut bot, "mock-account", &reply, 42).unwrap();
+    write_signal_reply(&mut bot, Some("+15550000099"), &reply, 42).unwrap();
 
     let mut reader = BufReader::new(daemon);
     let mut line = String::new();
@@ -168,7 +168,7 @@ fn sends_signal_reply_over_socket() {
     assert_eq!(request["jsonrpc"], "2.0");
     assert_eq!(request["id"].as_u64(), Some(42));
     assert_eq!(request["method"], "send");
-    assert_eq!(request["params"]["account"], "mock-account");
+    assert_eq!(request["params"]["account"], "+15550000099");
     assert_eq!(request["params"]["message"], "pong");
     assert_eq!(
         request["params"]["recipient"],
@@ -215,4 +215,22 @@ fn validates_send_acknowledgments() {
     assert_eq!(message.sender, "+15550000002");
     assert_eq!(message.text, "/help");
     assert!(pending.is_empty());
+}
+
+#[test]
+fn single_account_daemon_omits_account_param() {
+    let reply = OutgoingMessage {
+        destination: Destination::Direct("+15550000001".to_string()),
+        text: "pong".to_string(),
+    };
+    let mut buffer = Vec::new();
+    write_signal_reply(&mut buffer, None, &reply, 7).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+
+    assert!(request["params"].get("account").is_none());
+    assert_eq!(
+        request["params"]["recipient"],
+        serde_json::json!(["+15550000001"])
+    );
+    assert_eq!(request["params"]["message"], "pong");
 }

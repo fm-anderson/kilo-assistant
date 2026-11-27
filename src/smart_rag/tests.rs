@@ -65,7 +65,7 @@ fn fast_answer_never_researches() {
         calls: RefCell::new(vec![]),
     };
     let result = answer(&index, &model, "Question", "Shop scope", initial()).unwrap();
-    assert_eq!(result, "Supported (manual.pdf, PDF page 1).");
+    assert_eq!(result, "Supported.\n\nSources:\n• manual.pdf, Page 1");
     assert!(index.calls.borrow().is_empty());
 }
 #[test]
@@ -79,7 +79,7 @@ fn fallback_searches_and_cites_only_original_pages() {
         calls: RefCell::new(vec![]),
     };
     let result = answer(&index, &model, "Question", "Shop scope", initial()).unwrap();
-    assert_eq!(result, "Found evidence (manual.pdf, PDF page 42).");
+    assert_eq!(result, "Found evidence.\n\nSources:\n• manual.pdf, Page 42");
     assert_eq!(
         &*index.calls.borrow(),
         &["context:vehicle safety regulation"]
@@ -137,7 +137,7 @@ fn full_primary_context_still_allows_contextual_research() {
     };
     let initial = (1..=10).map(page).collect();
     let answer = answer(&index, &model, "Question", "Scope", initial).unwrap();
-    assert_eq!(answer, "Answer (manual.pdf, PDF page 42).");
+    assert_eq!(answer, "Answer.\n\nSources:\n• manual.pdf, Page 42");
     assert_eq!(&*index.calls.borrow(), &["context:licensing policy"]);
 }
 struct NavigationIndex;
@@ -253,7 +253,7 @@ fn completeness_review_routes_partial_answer_to_navigation() {
         true,
     )
     .unwrap();
-    assert!(answer.contains("dafi24-302.pdf, PDF page 26"));
+    assert!(answer.contains("DAFI 24-302, Page 26"));
     assert_eq!(*index.read_pages.borrow(), vec![25, 26, 27]);
     assert_eq!(*model.calls.borrow(), 5);
 }
@@ -279,7 +279,7 @@ fn completeness_review_keeps_complete_fast_answer() {
     .unwrap();
     assert_eq!(
         answer,
-        "Both duties are addressed (manual.pdf, PDF page 1)."
+        "Both duties are addressed.\n\nSources:\n• manual.pdf, Page 1"
     );
     assert_eq!(*model.calls.borrow(), 2);
     assert!(index.calls.borrow().is_empty());
@@ -301,7 +301,7 @@ fn completeness_review_skips_simple_questions() {
         true,
     )
     .unwrap();
-    assert_eq!(answer, "Supported (manual.pdf, PDF page 1).");
+    assert_eq!(answer, "Supported.\n\nSources:\n• manual.pdf, Page 1");
     assert_eq!(*model.calls.borrow(), 1);
 }
 
@@ -447,7 +447,7 @@ fn safety_question_navigation_reaches_page_26_and_cites_original_evidence() {
     )
     .unwrap();
 
-    assert!(response.contains("dafi24-302.pdf, PDF page 26"));
+    assert!(response.contains("DAFI 24-302, Page 26"));
 
     assert_eq!(*model.step.borrow(), 4);
 
@@ -464,7 +464,7 @@ fn malformed_model_json_retries_once_and_recovers() {
     };
     let answer =
         answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
-    assert_eq!(answer, "Supported (manual.pdf, PDF page 1).");
+    assert_eq!(answer, "Supported.\n\nSources:\n• manual.pdf, Page 1");
     assert_eq!(*model.calls.borrow(), 2);
     assert!(index.calls.borrow().is_empty());
 }

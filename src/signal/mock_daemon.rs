@@ -1,4 +1,5 @@
-//! Development ONLY mock Signal JSON-RPC daemon. Not used to send production messages.
+//! Development-only mock Signal JSON-RPC daemon for exercising the socket client.
+//! This is not the transport implementation used to send production messages.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -18,7 +19,7 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
         ("/help", Some("Available commands: /help, ping")),
     ];
 
-    // Send notifications before acknowledging replies.
+    // send notifications before acknowledging replies.
     for (text, _) in &exchanges {
         let notification = serde_json::json!({
             "method": "receive",
@@ -54,9 +55,13 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
         if request["jsonrpc"] != "2.0"
             || request["method"] != "send"
             || request["id"].as_u64() != Some(request_id)
-            || request["params"]["account"] != "mock-account"
             || request["params"]["recipient"] != serde_json::json!(["+15550000001"])
             || request["params"].get("groupId").is_some()
+            || request["params"].get("account").is_some_and(|value| {
+                value
+                    .as_str()
+                    .is_none_or(|account| account.trim().is_empty())
+            })
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

@@ -9,6 +9,20 @@ pub fn run_socket_client(
     path: &Path,
     mut handle: impl FnMut(&IncomingMessage) -> OutgoingMessage,
 ) -> io::Result<()> {
+    // A daemon launched with -a already has an active account. Multi-account
+    // daemons need SIGNAL_ACCOUNT to select which registered account sends.
+    let account = match std::env::var("SIGNAL_ACCOUNT") {
+        Ok(account) if !account.trim().is_empty() => Some(account),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SIGNAL_ACCOUNT must not be empty when set",
+            ));
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+    };
+
     let socket = UnixStream::connect(path)?;
     let mut reader = BufReader::new(socket);
 
@@ -32,10 +46,15 @@ pub fn run_socket_client(
         println!("Destination: {:?}", outgoing.destination);
         println!("Reply: {}", outgoing.text);
 
-        write_signal_reply(reader.get_mut(), "mock-account", &outgoing, next_request_id)?;
+        write_signal_reply(
+            reader.get_mut(),
+            account.as_deref(),
+            &outgoing,
+            next_request_id,
+        )?;
         read_send_ack(&mut reader, next_request_id, &mut pending)?;
 
-        println!("Mock daemon acknowledged send");
+        println!("Signal daemon acknowledged send");
         next_request_id += 1;
     }
 

@@ -61,14 +61,17 @@ pub(super) fn read_signal_message(
 
 pub(super) fn write_signal_reply(
     writer: &mut impl Write,
-    account: &str,
+    account: Option<&str>,
     reply: &OutgoingMessage,
     request_id: u64,
 ) -> io::Result<()> {
     let mut params = serde_json::json!({
-        "account": account,
         "message": reply.text,
     });
+
+    if let Some(account) = account {
+        params["account"] = serde_json::json!(account);
+    }
 
     match &reply.destination {
         Destination::Direct(recipient) => {
@@ -107,7 +110,7 @@ pub(super) fn read_send_ack(
         let response: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        // Preserve notifications arriving before acknowledgment.
+        // preserve notifications arriving before acknowledgment.
         if response["method"] == "receive" {
             if response.pointer("/params/envelope/dataMessage").is_some() {
                 let message = parse_signal_notification(&line).ok_or_else(|| {

@@ -2,11 +2,28 @@ use super::LanguageModel;
 use serde::Deserialize;
 use std::io;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub struct Agy;
 
 impl LanguageModel for Agy {
     fn generate(&self, instructions: &str, input: &str) -> io::Result<String> {
+        self.generate_with_timeout(instructions, input, Duration::from_secs(60))
+    }
+
+    fn generate_with_timeout(
+        &self,
+        instructions: &str,
+        input: &str,
+        timeout: Duration,
+    ) -> io::Result<String> {
+        if timeout.as_secs() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Insufficient time for agy request",
+            ));
+        }
+        let print_timeout = format!("{}s", timeout.as_secs());
         let prompt = format!(
             "{instructions}\n\n\
              The following JSON contains the user request and source data:\n\
@@ -20,7 +37,7 @@ impl LanguageModel for Agy {
                 "--output-format",
                 "json",
                 "--print-timeout",
-                "60s",
+                &print_timeout,
                 "--disable-slash-commands",
                 "--print",
                 &prompt,

@@ -78,3 +78,16 @@ pub(super) fn generation_key(name: &str) -> io::Result<String> {
     let values = read_dotenv()?;
     setting(&values, name)?.ok_or_else(|| invalid(&format!("{name} is required for ingestion")))
 }
+
+pub(crate) fn answer_timeout() -> io::Result<std::time::Duration> {
+    let values = read_dotenv()?;
+    let seconds = match setting(&values, "LLM_ANSWER_TIMEOUT_SECS")? {
+        Some(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .ok_or_else(|| invalid("LLM_ANSWER_TIMEOUT_SECS must be a positive integer"))?,
+        None => 60,
+    };
+    Ok(std::time::Duration::from_secs(seconds))
+}

@@ -58,11 +58,15 @@ fn separates_instructions_and_preserves_source_identity_and_text() {
 
     let answer = answer_question(&model, question, sources(), instructions).unwrap();
 
-    assert_eq!(answer, "Supported answer (policy.pdf, PDF page 3).");
+    assert_eq!(
+        answer,
+        "Supported answer.\n\nSources:\n• policy.pdf, Page 3"
+    );
 
     let requests = model.requests.borrow();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, instructions);
+    assert!(requests[0].0.starts_with(instructions));
+    assert!(requests[0].0.contains(ANSWER_STYLE));
 
     let input: serde_json::Value = serde_json::from_str(&requests[0].1).unwrap();
 
@@ -104,9 +108,7 @@ fn citations_render_in_answer_order_and_invalid_ids_fail() {
 
     assert_eq!(
         answer,
-        "First claim (guide.pdf, PDF page 8). \
-         Another claim (policy.pdf, PDF page 3). \
-         Repeated (guide.pdf, PDF page 8)."
+        "First claim. Another claim. Repeated.\n\nSources:\n• guide.pdf, Page 8\n• policy.pdf, Page 3"
     );
 
     for invalid in [
@@ -117,6 +119,7 @@ fn citations_render_in_answer_order_and_invalid_ids_fail() {
         "Claim [S1",
         "Claim [S999999999999999999999999999999].",
         "Claim without a citation.",
+        "[S1]",
         "",
     ] {
         assert!(render_citations(invalid, &sources).is_err());
@@ -129,7 +132,7 @@ fn citations_render_in_answer_order_and_invalid_ids_fail() {
 
     assert_eq!(
         render_citations("Claim【S1】.", &sources).unwrap(),
-        "Claim(policy.pdf, PDF page 3)."
+        "Claim.\n\nSources:\n• policy.pdf, Page 3"
     );
 
     assert!(render_citations("Claim【S99】.", &sources).is_err());
@@ -369,4 +372,52 @@ fn openrouter_accepts_complete_answers_and_rejects_invalid_results() {
     ] {
         assert!(parse_openrouter_response(invalid).is_err());
     }
+}
+
+#[test]
+fn sources_deduplicate_pages_and_preserve_bullets() {
+    let mut pages = sources();
+    pages.push(Source {
+        document: "manuals/policy.pdf",
+        page: 3,
+        text: "Same source page",
+    });
+    let answer = render_citations("• First [S1][S3].\n• Second [S2].", &pages).unwrap();
+    assert_eq!(
+        answer,
+        "• First.\n• Second.\n\nSources:\n• policy.pdf, Page 3\n• guide.pdf, Page 8"
+    );
+}
+
+#[test]
+fn publication_titles_are_formatted_without_changing_source_identity() {
+    for (filename, expected) in [
+        ("manuals/dafi24-301.pdf", "DAFI 24-301"),
+        ("DAFI24-302.PDF", "DAFI 24-302"),
+        ("dafi13-213.pdf", "DAFI 13-213"),
+        ("dafman91-203.pdf", "DAFMAN 91-203"),
+        ("dafpd24-3.pdf", "DAFPD 24-3"),
+        ("lukeafbi24-304.pdf", "LukeAFBI 24-304"),
+        ("afqtp24-3-100_olvims.pdf", "AFQTP 24-3-100"),
+        (
+            "afqtp24-3-300_operator-records-and-licensing.pdf",
+            "AFQTP 24-3-300",
+        ),
+        ("dodi-4500.36.pdf", "DoDI 4500.36"),
+        ("dodi4500-36.pdf", "DoDI 4500.36"),
+        ("dodi4500.36.pdf", "DoDI 4500.36"),
+        ("manuals/Local SOP.pdf", "Local SOP.pdf"),
+        ("dafi24-301-draft.pdf", "dafi24-301-draft.pdf"),
+    ] {
+        assert_eq!(publication_title(filename), expected);
+    }
+    let sources = [Source {
+        document: "manuals/dafi24-301.pdf",
+        page: 71,
+        text: "Original source text.",
+    }];
+    assert_eq!(
+        render_citations("Answer [S1].", &sources).unwrap(),
+        "Answer.\n\nSources:\n• DAFI 24-301, Page 71"
+    );
 }

@@ -41,6 +41,15 @@ pub fn answer(
     question: &str,
     instructions: &str,
 ) -> Result<Answer, AnswerError> {
+    let deadline = Instant::now()
+        .checked_add(llm::answer_timeout().map_err(AnswerError::Generation)?)
+        .ok_or_else(|| {
+            AnswerError::Generation(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Answer timeout is too large",
+            ))
+        })?;
+    let model = llm::InteractiveModel::new(model, deadline);
     let results = index
         .search(question, knowledge::MAX_PAGES, knowledge::MAX_CONTEXT_CHARS)
         .map_err(|error| AnswerError::Retrieval(io::Error::other(error)))?;
@@ -51,11 +60,12 @@ pub fn answer(
         results.context.chars().count()
     );
 
+    llm::remaining(deadline).map_err(AnswerError::Generation)?;
     let started = Instant::now();
     let text = if smart_rag::enabled() {
         smart_rag::answer(
             index,
-            model,
+            &model,
             question,
             instructions,
             results
@@ -70,7 +80,7 @@ pub fn answer(
         )
     } else {
         llm::answer_question(
-            model,
+            &model,
             question,
             results.pages.iter().map(|page| llm::Source {
                 document: &page.source,
@@ -81,6 +91,8 @@ pub fn answer(
         )
     }
     .map_err(AnswerError::Generation)?;
+
+    llm::remaining(deadline).map_err(AnswerError::Generation)?;
 
     Ok(Answer {
         text,

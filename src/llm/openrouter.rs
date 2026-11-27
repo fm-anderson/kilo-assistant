@@ -45,11 +45,21 @@ impl OpenRouter {
 
 impl LanguageModel for OpenRouter {
     fn generate(&self, instructions: &str, input: &str) -> io::Result<String> {
+        self.generate_with_timeout(instructions, input, Duration::from_secs(60))
+    }
+
+    fn generate_with_timeout(
+        &self,
+        instructions: &str,
+        input: &str,
+        timeout: Duration,
+    ) -> io::Result<String> {
         let body = build_request(&self.model, instructions, input);
 
         let response = self
             .client
             .post(ENDPOINT)
+            .timeout(timeout)
             .json(&body)
             .send()
             .map_err(request_error)?;
