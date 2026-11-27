@@ -4,7 +4,15 @@ use std::io;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub struct Agy;
+pub struct Agy {
+    model: String,
+}
+
+impl Agy {
+    pub(super) fn new(model: String) -> Self {
+        Self { model }
+    }
+}
 
 impl LanguageModel for Agy {
     fn generate(&self, instructions: &str, input: &str) -> io::Result<String> {
@@ -33,7 +41,7 @@ impl LanguageModel for Agy {
         let output = Command::new("agy")
             .args([
                 "--model",
-                "gemini-3.8-flash-low",
+                &self.model,
                 "--output-format",
                 "json",
                 "--print-timeout",

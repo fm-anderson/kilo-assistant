@@ -1,4 +1,4 @@
-use super::{load_answering_instructions, load_language_model};
+use super::{load_answering_instructions, load_language_model, load_rag_config};
 use crate::{answering, bot, knowledge, signal};
 use std::path::Path;
 use std::time::Instant;
@@ -32,13 +32,19 @@ pub(crate) fn socket_client(args: &[String]) {
     };
 
     let model = load_language_model();
+    let rag_config = load_rag_config();
 
     let result = signal::run_socket_client(Path::new(&args[1]), |incoming| {
         bot::handle_message_with_answer(incoming, |question| {
             let started = Instant::now();
-            let result = answering::answer(&index, model.as_ref(), question, &instructions)
-                .map(|answer| answer.text)
-                .map_err(std::io::Error::other);
+            let result =
+                match answering::answer(&index, &model, question, &instructions, rag_config) {
+                    Ok(answer) => Ok(answer.text),
+                    Err(error) => {
+                        eprintln!("Document answering failed: {error}");
+                        Ok(error.user_message().to_string())
+                    }
+                };
 
             eprintln!(
                 "Retrieval and answer stage: {:.2}s",

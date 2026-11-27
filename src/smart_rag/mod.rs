@@ -10,16 +10,44 @@ use assessment::{Assessment, assess, multi_part_question, review_completeness};
 
 const OUT_OF_SCOPE: &str = "This question is outside the scope of the supported documents.";
 
-pub fn completeness_enabled() -> bool {
-    std::env::var("SMART_RAG_COMPLETENESS_ENABLED").as_deref() == Ok("1")
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Config {
+    pub enabled: bool,
+    pub navigation: bool,
+    pub completeness: bool,
 }
 
-pub fn navigation_enabled() -> bool {
-    std::env::var("SMART_RAG_NAVIGATION_ENABLED").as_deref() == Ok("1")
+impl Config {
+    pub(crate) fn load() -> io::Result<Self> {
+        let values = crate::llm::read_dotenv()?;
+        let flag = |name| parse_flag(name, crate::llm::setting(&values, name)?.as_deref());
+        Ok(Self {
+            enabled: flag("SMART_RAG_ENABLED")?,
+            navigation: flag("SMART_RAG_NAVIGATION_ENABLED")?,
+            completeness: flag("SMART_RAG_COMPLETENESS_ENABLED")?,
+        })
+    }
+
+    pub(crate) fn log(self) {
+        let label = |enabled| if enabled { "enabled" } else { "disabled" };
+        eprintln!(
+            "Smart RAG: {} | Navigation: {} | Completeness: {}",
+            label(self.enabled),
+            label(self.enabled && self.navigation),
+            label(self.enabled && self.completeness),
+        );
+    }
 }
 
-pub fn enabled() -> bool {
-    std::env::var("SMART_RAG_ENABLED").as_deref() == Ok("1")
+fn parse_flag(name: &str, value: Option<&str>) -> io::Result<bool> {
+    match value {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} must be 0 or 1"),
+        )),
+    }
 }
 
 pub struct Page {
@@ -28,7 +56,6 @@ pub struct Page {
     pub text: String,
 }
 
-/// A contextual match is a pointer to approved evidence, not evidence itself.
 #[derive(Clone)]
 pub struct Candidate {
     pub page_id: i64,
@@ -133,47 +160,35 @@ impl DocumentSearch for SqliteIndex {
     }
 }
 
-pub fn answer(
+#[derive(Clone, Copy)]
+pub(crate) struct Models<'a> {
+    pub primary: &'a dyn LanguageModel,
+    pub fallback: Option<&'a dyn LanguageModel>,
+    pub research: Option<&'a dyn LanguageModel>,
+}
+
+pub(crate) fn answer(
     index: &impl DocumentSearch,
-    model: &(impl LanguageModel + ?Sized),
+    models: Models<'_>,
     question: &str,
     instructions: &str,
     initial: Vec<Page>,
+    config: Config,
 ) -> io::Result<String> {
-    answer_with_navigation(
+    answer_with_models(
         index,
-        model,
+        models,
         question,
         instructions,
         initial,
-        navigation_enabled(),
+        config.navigation,
+        config.completeness,
     )
 }
 
-// Allows tests to enable navigation without changing environment variables.
-fn answer_with_navigation(
+fn answer_with_models(
     index: &impl DocumentSearch,
-    model: &(impl LanguageModel + ?Sized),
-    question: &str,
-    instructions: &str,
-    initial: Vec<Page>,
-    use_navigation: bool,
-) -> io::Result<String> {
-    answer_with_checks(
-        index,
-        model,
-        question,
-        instructions,
-        initial,
-        use_navigation,
-        completeness_enabled(),
-    )
-}
-
-// Flags are passed explicitly so tests do not mutate process-wide environment.
-fn answer_with_checks(
-    index: &impl DocumentSearch,
-    model: &(impl LanguageModel + ?Sized),
+    models: Models<'_>,
     question: &str,
     instructions: &str,
     initial: Vec<Page>,
@@ -187,33 +202,63 @@ fn answer_with_checks(
         ));
     }
 
-    match assess(model, question, instructions, &initial)? {
-        Assessment::Answered(answer) => {
-            if use_completeness && multi_part_question(question) {
-                if review_completeness(model, question, instructions, &answer)? {
-                    eprintln!("Smart RAG: primary answer passed completeness review");
+    let partial_answer =
+        match crate::llm::with_fallback(models.primary, models.fallback, |model| {
+            assess(model, question, instructions, &initial, None)
+        })? {
+            Assessment::Answered(answer) => {
+                if use_completeness && multi_part_question(question) {
+                    if crate::llm::with_fallback(models.primary, models.fallback, |model| {
+                        review_completeness(model, question, &answer)
+                    })? {
+                        eprintln!("Smart RAG: primary answer passed completeness review");
+                        return Ok(answer);
+                    }
+                    eprintln!("Smart RAG: primary answer incomplete; research needed");
+                    Some(answer)
+                } else {
+                    eprintln!("Smart RAG: answered on primary index");
                     return Ok(answer);
                 }
-                eprintln!("Smart RAG: primary answer incomplete; research needed");
-            } else {
-                eprintln!("Smart RAG: answered on primary index");
-                return Ok(answer);
             }
-        }
-        Assessment::OutOfScope => {
-            eprintln!("Smart RAG: out of scope");
-            return Ok(OUT_OF_SCOPE.to_string());
-        }
-        Assessment::NeedsResearch => eprintln!("Smart RAG: research needed"),
-    }
+            Assessment::OutOfScope => {
+                eprintln!("Smart RAG: out of scope");
+                return Ok(OUT_OF_SCOPE.to_string());
+            }
+            Assessment::NeedsResearch { partial_answer } => {
+                eprintln!("Smart RAG: research needed");
+                partial_answer
+            }
+        };
 
+    let research_model = models.research.unwrap_or(models.primary);
+    let mut partial_answer = partial_answer;
+    if models.research.is_some() {
+        eprintln!("Smart RAG: handing off to research model");
+        // Reassess the original pages before narrowing the context for navigation.
+        match assess(
+            research_model,
+            question,
+            instructions,
+            &initial,
+            partial_answer.as_deref(),
+        ) {
+            Ok(Assessment::Answered(answer)) => return Ok(answer),
+            Ok(Assessment::NeedsResearch {
+                partial_answer: Some(answer),
+            }) => partial_answer = Some(answer),
+            Ok(_) => {}
+            Err(error) => return research::recover_partial(partial_answer, error),
+        }
+    }
     research::run(
         index,
-        model,
+        research_model,
         question,
         instructions,
         initial,
         use_navigation,
+        partial_answer,
     )
 }
 

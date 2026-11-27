@@ -2,45 +2,135 @@ use super::{LanguageModel, agy::Agy, groq::Groq, openrouter::OpenRouter};
 use std::collections::HashMap;
 use std::io;
 
-pub fn load_model() -> io::Result<Box<dyn LanguageModel>> {
-    let values = read_dotenv()?;
+pub(crate) struct AnswerModels {
+    pub primary: Box<dyn LanguageModel>,
+    pub fallback: Option<Box<dyn LanguageModel>>,
+    pub research: Option<Box<dyn LanguageModel>>,
+}
 
-    let provider = setting(&values, "LLM_PROVIDER")?.unwrap_or_else(|| "agy".to_string());
+#[derive(Clone, Copy)]
+pub(super) enum Provider {
+    Agy,
+    Groq,
+    OpenRouter,
+}
 
-    match provider.as_str() {
-        "agy" => {
-            eprintln!("Provider: agy");
-            Ok(Box::new(Agy))
+impl Provider {
+    fn parse(name: &str) -> io::Result<Self> {
+        match name {
+            "agy" => Ok(Self::Agy),
+            "groq" => Ok(Self::Groq),
+            "openrouter" => Ok(Self::OpenRouter),
+            _ => Err(invalid("LLM_PROVIDER must be agy, groq, or openrouter")),
         }
-        "groq" => {
-            let key = setting(&values, "GROQ_KEY")?
-                .ok_or_else(|| invalid("GROQ_KEY is required for Groq"))?;
+    }
 
-            let model = setting(&values, "GROQ_MODEL")?
-                .unwrap_or_else(|| "openai/gpt-oss-120b".to_string());
-
-            let groq = Groq::new(&key, model.clone())?;
-
-            eprintln!("Provider: groq | Model: {model}");
-            Ok(Box::new(groq))
+    pub(super) fn prefix(self) -> &'static str {
+        match self {
+            Self::Agy => "AGY",
+            Self::Groq => "GROQ",
+            Self::OpenRouter => "OPENROUTER",
         }
-        "openrouter" => {
-            let key = setting(&values, "OPENROUTER_KEY")?
-                .ok_or_else(|| invalid("OPENROUTER_KEY is required for OpenRouter"))?;
+    }
 
-            let model = setting(&values, "OPENROUTER_MODEL")?
-                .unwrap_or_else(|| "baidu/ernie-5.5-flash-preview:free".to_string());
-
-            let openrouter = OpenRouter::new(&key, model.clone())?;
-
-            eprintln!("Provider: openrouter | Model: {model}");
-            Ok(Box::new(openrouter))
+    fn default_model(self) -> &'static str {
+        match self {
+            Self::Agy => "gemini-3.8-flash-low",
+            Self::Groq => "openai/gpt-oss-120b",
+            Self::OpenRouter => "baidu/ernie-5.5-flash-preview:free",
         }
-        _ => Err(invalid("LLM_PROVIDER must be agy, groq, or openrouter")),
+    }
+
+    fn create(self, key: Option<&str>, model: String) -> io::Result<Box<dyn LanguageModel>> {
+        let required_key =
+            || key.ok_or_else(|| invalid(&format!("{}_KEY is required", self.prefix())));
+        match self {
+            Self::Agy => Ok(Box::new(Agy::new(model))),
+            Self::Groq => Ok(Box::new(Groq::new(required_key()?, model)?)),
+            Self::OpenRouter => Ok(Box::new(OpenRouter::new(required_key()?, model)?)),
+        }
     }
 }
 
-fn read_dotenv() -> io::Result<HashMap<String, String>> {
+pub(super) struct ModelConfig {
+    pub(super) provider: Provider,
+    pub(super) key: Option<String>,
+    pub(super) primary: String,
+    pub(super) fallback: Option<String>,
+    pub(super) research: Option<String>,
+}
+
+impl ModelConfig {
+    pub(super) fn load(get: impl Fn(&str) -> io::Result<Option<String>>) -> io::Result<Self> {
+        let provider = Provider::parse(&get("LLM_PROVIDER")?.unwrap_or_else(|| "agy".to_string()))?;
+        let prefix = provider.prefix();
+        let primary = get(&format!("{prefix}_MODEL"))?
+            .unwrap_or_else(|| provider.default_model().to_string());
+        let fallback = get(&format!("{prefix}_MODEL_FALLBACK"))?.filter(|model| model != &primary);
+        // Reuse the primary instance when research selects the same model.
+        let research = get(&format!("{prefix}_MODEL_RESEARCH"))?.filter(|model| model != &primary);
+        let key = match provider {
+            Provider::Agy => None,
+            _ => Some(
+                get(&format!("{prefix}_KEY"))?
+                    .ok_or_else(|| invalid(&format!("{prefix}_KEY is required")))?,
+            ),
+        };
+        Ok(Self {
+            provider,
+            key,
+            primary,
+            fallback,
+            research,
+        })
+    }
+
+    fn create(&self, model: &str) -> io::Result<Box<dyn LanguageModel>> {
+        self.provider.create(self.key.as_deref(), model.to_string())
+    }
+
+    fn primary_model(&self) -> io::Result<Box<dyn LanguageModel>> {
+        let model = self.create(&self.primary)?;
+        eprintln!(
+            "Provider: {} | Model: {}",
+            self.provider.prefix().to_ascii_lowercase(),
+            self.primary
+        );
+        Ok(model)
+    }
+}
+
+pub(crate) fn load_answer_models() -> io::Result<AnswerModels> {
+    let values = read_dotenv()?;
+    let config = ModelConfig::load(|name| setting(&values, name))?;
+    let primary = config.primary_model()?;
+    let fallback = config
+        .fallback
+        .as_deref()
+        .map(|name| config.create(name))
+        .transpose()?;
+    let research = config
+        .research
+        .as_deref()
+        .map(|name| config.create(name))
+        .transpose()?;
+    eprintln!(
+        "Fallback model: {}",
+        config.fallback.as_deref().unwrap_or("disabled")
+    );
+    eprintln!(
+        "Research model: {}",
+        config.research.as_deref().unwrap_or("primary")
+    );
+    eprintln!("Answer timeout: {}s", answer_timeout()?.as_secs());
+    Ok(AnswerModels {
+        primary,
+        fallback,
+        research,
+    })
+}
+
+pub(crate) fn read_dotenv() -> io::Result<HashMap<String, String>> {
     let entries = match dotenvy::from_path_iter(".env") {
         Ok(entries) => entries,
         Err(dotenvy::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -54,7 +144,7 @@ fn read_dotenv() -> io::Result<HashMap<String, String>> {
         .collect()
 }
 
-fn setting(values: &HashMap<String, String>, name: &str) -> io::Result<Option<String>> {
+pub(crate) fn setting(values: &HashMap<String, String>, name: &str) -> io::Result<Option<String>> {
     let value = match std::env::var(name) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => values.get(name).cloned(),
@@ -70,7 +160,7 @@ fn setting(values: &HashMap<String, String>, name: &str) -> io::Result<Option<St
     }
 }
 
-fn invalid(message: &str) -> io::Error {
+pub(super) fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 

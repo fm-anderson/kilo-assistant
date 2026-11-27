@@ -205,86 +205,6 @@ fn groq_accepts_complete_answers_and_rejects_invalid_results() {
 }
 
 #[test]
-#[ignore = "Manual diagnostic: calls the configured model using local PDF pages"]
-fn diagnostic_complete_licensing_section() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-
-    let connection = rusqlite::Connection::open_with_flags(
-        root.join("knowledge.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-
-    let mut statement = connection
-        .prepare(
-            "SELECT documents.path, pages.page_number, pages.text
-             FROM pages
-             JOIN documents ON documents.id = pages.document_id
-             WHERE (
-                 documents.path = 'manuals/dafi24-301.pdf'
-                 OR documents.path LIKE '%/dafi24-301.pdf'
-             )
-             AND pages.page_number BETWEEN 61 AND 66
-             ORDER BY pages.page_number",
-        )
-        .unwrap();
-
-    let pages = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-
-    assert_eq!(
-        pages.iter().map(|(_, page, _)| *page).collect::<Vec<_>>(),
-        vec![61, 62, 63, 64, 65, 66],
-        "Expected exactly one copy of each diagnostic page"
-    );
-
-    assert!(pages.iter().all(|(_, _, text)| !text.trim().is_empty()));
-
-    let instructions = load_instructions(&root.join("config/answering.txt")).unwrap();
-    let model = load_model().unwrap();
-
-    println!(
-        "Diagnostic: {} complete pages, {} source-text characters; \
-         bypassing retrieval and its context budget.",
-        pages.len(),
-        pages
-            .iter()
-            .map(|(_, _, text)| text.chars().count())
-            .sum::<usize>()
-    );
-
-    let started = std::time::Instant::now();
-
-    let answer = answer_question(
-        model.as_ref(),
-        "A TDY member has a valid state driver's license but no AF Form 2293. \
-         Can they check out a GOV?",
-        pages.iter().map(|(document, page, text)| Source {
-            document,
-            page: usize::try_from(*page).expect("Page number must fit usize"),
-            text,
-        }),
-        &instructions,
-    )
-    .unwrap();
-
-    println!("\n{answer}");
-    println!(
-        "\nDiagnostic answer stage: {:.2}s",
-        started.elapsed().as_secs_f64()
-    );
-}
-
-#[test]
 fn openrouter_request_separates_roles_and_preserves_input() {
     let instructions = "Use only the supplied sources.";
     let input = r#"{"user_request":"A question","sources":[]}"#;
@@ -420,4 +340,420 @@ fn publication_titles_are_formatted_without_changing_source_identity() {
         render_citations("Answer [S1].", &sources).unwrap(),
         "Answer.\n\nSources:\n• DAFI 24-301, Page 71"
     );
+}
+
+mod retry_tests {
+    use crate::llm::LanguageModel;
+    use crate::llm::retry::{
+        InteractiveModel, deadline_error, http_failure, interactive_retry, retry_with,
+    };
+    use std::cell::Cell;
+    use std::io;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn retries_rate_limits_and_server_errors_but_not_other_failures() {
+        for status in [429, 503] {
+            let mut calls = 0;
+            let mut waits = Vec::new();
+            let result = retry_with(
+                || {
+                    calls += 1;
+                    if calls == 1 {
+                        Err(http_failure(status, None, format!("HTTP {status}")))
+                    } else {
+                        Ok("success")
+                    }
+                },
+                |delay| waits.push(delay),
+            );
+            assert_eq!(result.unwrap(), "success");
+            assert_eq!(calls, 2);
+            assert_eq!(waits, [Duration::from_secs(1)]);
+        }
+        for status in [400, 401, 402, 403, 404, 422] {
+            let mut calls = 0;
+            let result: io::Result<()> = retry_with(
+                || {
+                    calls += 1;
+                    Err(http_failure(status, None, format!("HTTP {status}")))
+                },
+                |_| panic!("non-transient status must not sleep"),
+            );
+            assert!(result.is_err());
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn retry_after_is_respected_and_long_waits_preserve_failure() {
+        let mut waits = Vec::new();
+        let mut calls = 0;
+        let result = retry_with(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(http_failure(429, Some("3"), "429".into()))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay| waits.push(delay),
+        );
+        result.unwrap();
+        assert_eq!(waits, [Duration::from_secs(3)]);
+        assert_eq!(calls, 2);
+
+        for header in ["120", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+            let mut calls = 0;
+            let result: io::Result<()> = retry_with(
+                || {
+                    calls += 1;
+                    Err(http_failure(429, Some(header), "429".into()))
+                },
+                |_| panic!("must not override Retry-After"),
+            );
+            assert!(result.is_err());
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn retry_budget_is_bounded_and_preserves_final_error() {
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let error = retry_with::<()>(
+            || {
+                calls += 1;
+                Err(http_failure(503, None, "service unavailable".into()))
+            },
+            |delay| waits.push(delay),
+        )
+        .unwrap_err();
+        assert_eq!(calls, 3);
+        assert_eq!(waits, [Duration::from_secs(1), Duration::from_secs(2)]);
+        assert_eq!(error.to_string(), "service unavailable");
+    }
+
+    // Use virtual time so policy tests do not sleep or depend on wall-clock timing.
+    struct VirtualClock {
+        left: Cell<Duration>,
+        waited: Cell<Duration>,
+    }
+
+    impl VirtualClock {
+        fn new(seconds: u64) -> Self {
+            Self {
+                left: Cell::new(Duration::from_secs(seconds)),
+                waited: Cell::new(Duration::ZERO),
+            }
+        }
+
+        fn advance(&self, duration: Duration) {
+            self.left.set(self.left.get().saturating_sub(duration));
+        }
+
+        fn run<T>(&self, operation: impl FnMut(Duration) -> io::Result<T>) -> io::Result<T> {
+            interactive_retry(
+                &self.waited,
+                || {
+                    let left = self.left.get();
+                    if left.is_zero() {
+                        Err(deadline_error())
+                    } else {
+                        Ok(left)
+                    }
+                },
+                operation,
+                |delay| self.advance(delay),
+            )
+        }
+    }
+
+    #[test]
+    fn interactive_recovers_after_rate_limit_and_server_error() {
+        let clock = VirtualClock::new(60);
+        let mut timeouts = Vec::new();
+        let result = clock.run(|timeout| {
+            timeouts.push(timeout.as_secs());
+            clock.advance(Duration::from_secs(2));
+            match timeouts.len() {
+                1 => Err(http_failure(429, None, "rate limit".into())),
+                2 => Err(http_failure(503, None, "unavailable".into())),
+                _ => Ok("answer"),
+            }
+        });
+        assert_eq!(result.unwrap(), "answer");
+        assert_eq!(timeouts, [60, 55, 43]);
+        assert_eq!(clock.waited.get(), Duration::from_secs(13));
+    }
+
+    #[test]
+    fn interactive_wait_budget_is_shared_by_multiple_model_calls() {
+        let clock = VirtualClock::new(60);
+        let mut calls = 0;
+        clock
+            .run(|_| {
+                calls += 1;
+                if calls == 1 {
+                    Err(http_failure(429, Some("18"), "rate limit".into()))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        assert_eq!(clock.waited.get(), Duration::from_secs(18));
+        let mut research_calls = 0;
+        let error = clock
+            .run::<()>(|_| {
+                research_calls += 1;
+                Err(http_failure(429, None, "research rate limit".into()))
+            })
+            .unwrap_err();
+        assert_eq!(research_calls, 1);
+        assert_eq!(error.to_string(), "research rate limit");
+        assert_eq!(clock.waited.get(), Duration::from_secs(18));
+    }
+
+    #[test]
+    fn interactive_stops_at_attempt_limit_and_preserves_error() {
+        let clock = VirtualClock::new(60);
+        let mut calls = 0;
+        let error = clock
+            .run::<()>(|_| {
+                calls += 1;
+                Err(http_failure(408, None, format!("attempt {calls}")))
+            })
+            .unwrap_err();
+        assert_eq!(calls, 3);
+        assert_eq!(clock.waited.get(), Duration::from_secs(13));
+        assert_eq!(error.to_string(), "attempt 3");
+    }
+
+    #[test]
+    fn interactive_does_not_retry_permanent_errors_or_invalid_retry_after() {
+        for (status, header) in [
+            (401, None),
+            (402, None),
+            (429, Some("21")),
+            (429, Some("invalid")),
+        ] {
+            let clock = VirtualClock::new(60);
+            let mut calls = 0;
+            let error = clock
+                .run::<()>(|_| {
+                    calls += 1;
+                    Err(http_failure(status, header, "original error".into()))
+                })
+                .unwrap_err();
+            assert_eq!(calls, 1);
+            assert_eq!(clock.waited.get(), Duration::ZERO);
+            assert_eq!(error.to_string(), "original error");
+        }
+        let clock = VirtualClock::new(60);
+        let mut calls = 0;
+        let error = clock
+            .run::<()>(|_| {
+                calls += 1;
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid model response",
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn interactive_deadline_prevents_late_retries_and_successes() {
+        let clock = VirtualClock::new(60);
+        let mut calls = 0;
+        let error = clock
+            .run::<()>(|_| {
+                calls += 1;
+                clock.advance(Duration::from_secs(57));
+                Err(http_failure(429, None, "rate limit".into()))
+            })
+            .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(clock.waited.get(), Duration::ZERO);
+        assert_eq!(error.to_string(), "rate limit");
+
+        let clock = VirtualClock::new(5);
+        let error = clock
+            .run(|_| {
+                clock.advance(Duration::from_secs(5));
+                Ok("late answer")
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            clock
+                .run::<()>(|_| panic!("expired deadline must not call model"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn interactive_wrapper_passes_remaining_time_to_transport() {
+        struct TimedModel(Cell<usize>);
+        impl LanguageModel for TimedModel {
+            fn generate(&self, _: &str, _: &str) -> io::Result<String> {
+                panic!("interactive answering must use the timed transport")
+            }
+            fn generate_with_timeout(
+                &self,
+                _: &str,
+                _: &str,
+                timeout: Duration,
+            ) -> io::Result<String> {
+                assert!(timeout > Duration::ZERO && timeout <= Duration::from_secs(60));
+                let calls = self.0.get() + 1;
+                self.0.set(calls);
+                if calls == 1 {
+                    Err(http_failure(429, Some("0"), "rate limit".into()))
+                } else {
+                    Ok("answer".into())
+                }
+            }
+        }
+        let transport = TimedModel(Cell::new(0));
+        let model = InteractiveModel::new(&transport, Instant::now() + Duration::from_secs(60));
+        assert_eq!(model.generate("instructions", "input").unwrap(), "answer");
+        assert_eq!(transport.0.get(), 2);
+    }
+}
+
+mod model_routing_tests {
+    use crate::llm::LanguageModel;
+    use crate::llm::retry::{InteractiveModel, fallback_eligible, http_failure};
+    use std::io;
+    use std::time::{Duration, Instant};
+
+    struct NeverCalled;
+    impl LanguageModel for NeverCalled {
+        fn generate(&self, _: &str, _: &str) -> io::Result<String> {
+            panic!("unexpected provider call")
+        }
+    }
+
+    #[test]
+    fn model_wrappers_share_wait_budget_and_deadline() {
+        let primary = NeverCalled;
+        let alternate = NeverCalled;
+        let wrapper = InteractiveModel::new(&primary, Instant::now() + Duration::from_secs(45));
+        let alternate_wrapper = wrapper.with_model(&alternate);
+        wrapper.waited.set(Duration::from_secs(19));
+        assert_eq!(alternate_wrapper.waited.get(), Duration::from_secs(19));
+        assert_eq!(wrapper.deadline, alternate_wrapper.deadline);
+        let expired = InteractiveModel::new(&primary, Instant::now());
+        assert_eq!(
+            expired
+                .with_model(&alternate)
+                .generate("x", "y")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn fallback_eligibility_excludes_permanent_http_errors() {
+        for status in [408, 429, 500, 503] {
+            assert!(fallback_eligible(&http_failure(
+                status,
+                None,
+                "failure".into()
+            )));
+        }
+        for status in [400, 401, 402, 403, 404, 422] {
+            assert!(!fallback_eligible(&http_failure(
+                status,
+                None,
+                "failure".into()
+            )));
+        }
+        assert!(fallback_eligible(&io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad JSON"
+        )));
+    }
+}
+
+mod settings_tests {
+    use crate::llm::settings::{ModelConfig, invalid};
+    use std::io;
+
+    // Inject settings rather than changing process environment in parallel tests.
+    fn config(entries: &[(&str, &str)]) -> io::Result<ModelConfig> {
+        ModelConfig::load(|name| match entries.iter().find(|(key, _)| *key == name) {
+            Some((_, value)) if value.trim().is_empty() => Err(invalid("empty setting")),
+            Some((_, value)) => Ok(Some(value.to_string())),
+            None => Ok(None),
+        })
+    }
+
+    #[test]
+    fn provider_selection_loads_only_active_model_roles() {
+        for (provider, prefix) in [
+            ("openrouter", "OPENROUTER"),
+            ("groq", "GROQ"),
+            ("agy", "AGY"),
+        ] {
+            let primary = format!("{prefix}_MODEL");
+            let fallback = format!("{prefix}_MODEL_FALLBACK");
+            let research = format!("{prefix}_MODEL_RESEARCH");
+            let key = format!("{prefix}_KEY");
+            let settings = config(&[
+                ("LLM_PROVIDER", provider),
+                (&primary, "primary"),
+                (&fallback, "backup"),
+                (&research, "research"),
+                (&key, "test-key"),
+            ])
+            .unwrap();
+            assert_eq!(settings.provider.prefix(), prefix);
+            assert_eq!(settings.primary, "primary");
+            assert_eq!(settings.fallback.as_deref(), Some("backup"));
+            assert_eq!(settings.research.as_deref(), Some("research"));
+            assert_eq!(settings.key.is_some(), provider != "agy");
+        }
+        let settings = config(&[
+            ("LLM_PROVIDER", "groq"),
+            ("GROQ_KEY", "test-key"),
+            ("OPENROUTER_MODEL", ""),
+            ("AGY_MODEL_RESEARCH", ""),
+        ])
+        .unwrap();
+        assert_eq!(settings.primary, "openai/gpt-oss-120b");
+    }
+
+    #[test]
+    fn optional_roles_reuse_primary_without_duplicate_fallback() {
+        let defaults = config(&[]).unwrap();
+        assert_eq!(defaults.primary, "gemini-3.8-flash-low");
+        assert!(defaults.fallback.is_none());
+        assert!(defaults.research.is_none());
+        let settings = config(&[
+            ("LLM_PROVIDER", "groq"),
+            ("GROQ_KEY", "test-key"),
+            ("GROQ_MODEL_FALLBACK", "openai/gpt-oss-120b"),
+            ("GROQ_MODEL_RESEARCH", "openai/gpt-oss-120b"),
+        ])
+        .unwrap();
+        assert!(settings.fallback.is_none());
+        assert!(settings.research.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_active_settings_and_missing_hosted_keys() {
+        assert!(config(&[("LLM_PROVIDER", "unknown")]).is_err());
+        assert!(config(&[("LLM_PROVIDER", "groq")]).is_err());
+        assert!(config(&[("LLM_PROVIDER", "openrouter")]).is_err());
+        assert!(config(&[("AGY_MODEL_FALLBACK", "")]).is_err());
+        assert!(config(&[("AGY_MODEL_RESEARCH", "")]).is_err());
+    }
 }

@@ -20,11 +20,24 @@ fn load_answering_instructions() -> String {
     }
 }
 
-fn load_language_model() -> Box<dyn llm::LanguageModel> {
-    match llm::load_model() {
+fn load_language_model() -> llm::AnswerModels {
+    match llm::load_answer_models() {
         Ok(model) => model,
         Err(error) => {
             eprintln!("Failed to configure language model: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn load_rag_config() -> crate::smart_rag::Config {
+    match crate::smart_rag::Config::load() {
+        Ok(config) => {
+            config.log();
+            config
+        }
+        Err(error) => {
+            eprintln!("Failed to configure Smart RAG: {error}");
             std::process::exit(1);
         }
     }

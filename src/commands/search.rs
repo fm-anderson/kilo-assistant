@@ -1,4 +1,4 @@
-use super::{load_answering_instructions, load_language_model};
+use super::{load_answering_instructions, load_language_model, load_rag_config};
 use crate::{answering, knowledge};
 use std::path::Path;
 use std::time::Instant;
@@ -119,6 +119,7 @@ pub(crate) fn ask(args: &[String]) {
     }
 
     let model = load_language_model();
+    let rag_config = load_rag_config();
     let question = args[2..].join(" ");
 
     if question.trim().is_empty() {
@@ -136,7 +137,7 @@ pub(crate) fn ask(args: &[String]) {
         }
     };
 
-    match answering::answer(&index, model.as_ref(), &question, &instructions) {
+    match answering::answer(&index, &model, &question, &instructions, rag_config) {
         Ok(answer) => {
             println!("{}", answer.text);
             eprintln!("Answer stage: {:.2}s", answer.generation_time.as_secs_f64());

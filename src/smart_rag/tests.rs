@@ -64,7 +64,16 @@ fn fast_answer_never_researches() {
     let index = FakeIndex {
         calls: RefCell::new(vec![]),
     };
-    let result = answer(&index, &model, "Question", "Shop scope", initial()).unwrap();
+    let result = answer_with_checks(
+        &index,
+        &model,
+        "Question",
+        "Shop scope",
+        initial(),
+        false,
+        false,
+    )
+    .unwrap();
     assert_eq!(result, "Supported.\n\nSources:\n• manual.pdf, Page 1");
     assert!(index.calls.borrow().is_empty());
 }
@@ -78,7 +87,16 @@ fn fallback_searches_and_cites_only_original_pages() {
     let index = FakeIndex {
         calls: RefCell::new(vec![]),
     };
-    let result = answer(&index, &model, "Question", "Shop scope", initial()).unwrap();
+    let result = answer_with_checks(
+        &index,
+        &model,
+        "Question",
+        "Shop scope",
+        initial(),
+        false,
+        false,
+    )
+    .unwrap();
     assert_eq!(result, "Found evidence.\n\nSources:\n• manual.pdf, Page 42");
     assert_eq!(
         &*index.calls.borrow(),
@@ -92,7 +110,16 @@ fn out_of_scope_does_not_research() {
         calls: RefCell::new(vec![]),
     };
     assert_eq!(
-        answer(&index, &model, "Question", "Shop scope", initial()).unwrap(),
+        answer_with_checks(
+            &index,
+            &model,
+            "Question",
+            "Shop scope",
+            initial(),
+            false,
+            false
+        )
+        .unwrap(),
         OUT_OF_SCOPE
     );
     assert!(index.calls.borrow().is_empty());
@@ -103,7 +130,18 @@ fn rejects_fabricated_citations() {
     let index = FakeIndex {
         calls: RefCell::new(vec![]),
     };
-    assert!(answer(&index, &model, "Question", "Shop scope", initial()).is_err());
+    assert!(
+        answer_with_checks(
+            &index,
+            &model,
+            "Question",
+            "Shop scope",
+            initial(),
+            false,
+            false
+        )
+        .is_err()
+    );
 }
 #[test]
 fn stops_after_research_budget() {
@@ -117,7 +155,16 @@ fn stops_after_research_budget() {
         calls: RefCell::new(vec![]),
     };
     assert_eq!(
-        answer(&index, &model, "Question", "Shop scope", initial()).unwrap(),
+        answer_with_checks(
+            &index,
+            &model,
+            "Question",
+            "Shop scope",
+            initial(),
+            false,
+            false
+        )
+        .unwrap(),
         llm::NO_EVIDENCE
     );
     assert_eq!(
@@ -136,7 +183,8 @@ fn full_primary_context_still_allows_contextual_research() {
         calls: RefCell::new(vec![]),
     };
     let initial = (1..=10).map(page).collect();
-    let answer = answer(&index, &model, "Question", "Scope", initial).unwrap();
+    let answer =
+        answer_with_checks(&index, &model, "Question", "Scope", initial, false, false).unwrap();
     assert_eq!(answer, "Answer.\n\nSources:\n• manual.pdf, Page 42");
     assert_eq!(&*index.calls.borrow(), &["context:licensing policy"]);
 }
@@ -437,13 +485,14 @@ fn safety_question_navigation_reaches_page_26_and_cites_original_evidence() {
         text: "Original section 1.13 opening paragraph".into(),
     }];
 
-    let response = answer_with_navigation(
+    let response = answer_with_checks(
         &index,
         &model,
         "What safety responsibilities are assigned to VFM/VMS?",
         "Air Force vehicle management manuals",
         initial,
         true,
+        false,
     )
     .unwrap();
 
@@ -546,4 +595,280 @@ fn unstructured_navigation_uses_scoped_original_pages() {
     assert_eq!(pages[1].document, "manuals/unstructured.pdf");
     assert_eq!(pages[1].number, 7);
     assert_eq!(pages[1].text, "Original airfield entry rules");
+}
+
+#[test]
+fn research_exhaustion_preserves_initial_partial_and_original_page() {
+    let model = FakeModel::new(&[
+        r#"{"status":"needs_research","answer":"Known detail [S9]. Limit unknown."}"#,
+        r#"{"query":"first"}"#,
+        r#"{"status":"needs_research"}"#,
+        r#"{"query":"second"}"#,
+    ]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let result = answer_with_checks(
+        &index,
+        &model,
+        "Question",
+        "Scope",
+        (1..=9).map(page).collect(),
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(result.starts_with("Partial answer"));
+    assert!(result.contains("Known detail. Limit unknown."));
+    assert!(result.ends_with("Sources:\n• manual.pdf, Page 9"));
+    assert_eq!(*model.calls.borrow(), 4);
+}
+
+#[test]
+fn complete_research_answer_supersedes_partial() {
+    let model = FakeModel::new(&[
+        r#"{"status":"needs_research","answer":"Initial fact [S1]. More detail missing."}"#,
+        r#"{"query":"first"}"#,
+        r#"{"status":"answered","answer":"Complete answer [S2]."}"#,
+    ]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let result =
+        answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
+    assert_eq!(
+        result,
+        "Complete answer.\n\nSources:\n• manual.pdf, Page 42"
+    );
+}
+
+#[test]
+fn latest_nonempty_research_partial_is_retained() {
+    let model = FakeModel::new(&[
+        r#"{"status":"needs_research","answer":"Initial detail [S1]."}"#,
+        r#"{"query":"first"}"#,
+        r#"{"status":"needs_research","answer":"New evidence [S2]. Details missing."}"#,
+        r#"{"query":"second"}"#,
+    ]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let result =
+        answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
+    assert!(result.contains("New evidence. Details missing."));
+    assert!(result.ends_with("Sources:\n• manual.pdf, Page 42"));
+}
+
+#[test]
+fn partial_answers_must_pass_citation_validation() {
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    for response in [
+        r#"{"status":"needs_research","answer":"False [S99]."}"#,
+        r#"{"status":"needs_research","answer":"Uncited text."}"#,
+    ] {
+        let model = FakeModel::new(&[response]);
+        let error =
+            answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false)
+                .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(index.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn rag_flags_default_off_and_reject_invalid_values() {
+    assert!(!parse_flag("TEST", None).unwrap());
+    assert!(!parse_flag("TEST", Some("0")).unwrap());
+    assert!(parse_flag("TEST", Some("1")).unwrap());
+    assert!(parse_flag("TEST", Some("yes")).is_err());
+}
+
+#[test]
+fn configured_models_route_primary_success_and_research_separately() {
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let primary = FakeModel::new(&[
+        r#"{"status":"answered","answer":"Fast [S1]."}"#,
+        r#"{"status":"needs_research","answer":"Initial finding [S1]. Unknown limit."}"#,
+    ]);
+    let fallback = FakeModel::new(&[]);
+    let researcher = FakeModel::new(&[
+        r#"{"status":"needs_research"}"#,
+        r#"{"query":"specific rule"}"#,
+        r#"{"status":"answered","answer":"Researched [S2]."}"#,
+    ]);
+    let models = Models {
+        primary: &primary,
+        fallback: Some(&fallback),
+        research: Some(&researcher),
+    };
+    let first =
+        answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();
+    assert!(first.starts_with("Fast."));
+    assert_eq!(*researcher.calls.borrow(), 0);
+    let second =
+        answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();
+    assert_eq!(second, "Researched.\n\nSources:\n• manual.pdf, Page 42");
+    assert_eq!(*primary.calls.borrow(), 2);
+    assert_eq!(*fallback.calls.borrow(), 0);
+    assert_eq!(*researcher.calls.borrow(), 3);
+}
+
+#[test]
+fn fallback_recovers_invalid_primary_assessment() {
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let primary = FakeModel::new(&["not JSON", "still not JSON"]);
+    let fallback = FakeModel::new(&[r#"{"status":"answered","answer":"Recovered [S1]."}"#]);
+    let research = FakeModel::new(&[]);
+    let models = Models {
+        primary: &primary,
+        fallback: Some(&fallback),
+        research: Some(&research),
+    };
+    let result =
+        answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();
+    assert!(result.starts_with("Recovered."));
+    assert_eq!(*primary.calls.borrow(), 2);
+    assert_eq!(*fallback.calls.borrow(), 1);
+    assert_eq!(*research.calls.borrow(), 0);
+}
+
+#[test]
+fn research_failure_retains_partial_but_propagates_without_one() {
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    for (response, retains) in [
+        (
+            r#"{"status":"needs_research","answer":"Known [S1]. Unknown limit."}"#,
+            true,
+        ),
+        (r#"{"status":"needs_research"}"#, false),
+    ] {
+        let primary = FakeModel::new(&[response]);
+        let researcher = FakeModel::new(&["invalid", "invalid"]);
+        let models = Models {
+            primary: &primary,
+            fallback: None,
+            research: Some(&researcher),
+        };
+        let result =
+            answer_with_models(&index, models, "Question", "Scope", initial(), false, false);
+        if retains {
+            let text = result.unwrap();
+            assert!(text.starts_with("Partial answer"));
+            assert!(text.ends_with("Sources:\n• manual.pdf, Page 1"));
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+}
+
+#[test]
+fn research_planning_failure_preserves_latest_validated_partial() {
+    let model = FakeModel::new(&[
+        r#"{"status":"needs_research","answer":"Known [S1]."}"#,
+        "invalid",
+        "invalid",
+    ]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let result =
+        answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
+    assert!(result.starts_with("Partial answer"));
+    assert!(result.ends_with("Sources:\n• manual.pdf, Page 1"));
+}
+
+#[test]
+fn research_handoff_includes_original_pages_and_untrusted_findings() {
+    struct ResearchHandoff;
+    impl LanguageModel for ResearchHandoff {
+        fn generate(&self, instructions: &str, input: &str) -> io::Result<String> {
+            let payload: Value = serde_json::from_str(input).unwrap();
+            assert!(instructions.contains("never cite prior findings"));
+            assert_eq!(payload["user_request"], "Question");
+            assert!(
+                payload["prior_findings_untrusted"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Known.")
+            );
+            let pages = payload["sources"].as_array().unwrap();
+            assert_eq!(pages.len(), 9);
+            assert_eq!(pages[8]["pdf_page"], 9);
+            assert_eq!(pages[8]["text"], "Original regulation text");
+            Ok(r#"{"status":"answered","answer":"Verified [S9]."}"#.into())
+        }
+    }
+    let primary = FakeModel::new(&[r#"{"status":"needs_research","answer":"Known [S9]."}"#]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let models = Models {
+        primary: &primary,
+        fallback: None,
+        research: Some(&ResearchHandoff),
+    };
+    let result = answer_with_models(
+        &index,
+        models,
+        "Question",
+        "Scope",
+        (1..=9).map(page).collect(),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(result, "Verified.\n\nSources:\n• manual.pdf, Page 9");
+    assert!(index.calls.borrow().is_empty());
+}
+
+fn answer_with_checks(
+    index: &impl DocumentSearch,
+    model: &dyn LanguageModel,
+    question: &str,
+    instructions: &str,
+    initial: Vec<Page>,
+    use_navigation: bool,
+    use_completeness: bool,
+) -> io::Result<String> {
+    answer_with_models(
+        index,
+        Models {
+            primary: model,
+            fallback: None,
+            research: None,
+        },
+        question,
+        instructions,
+        initial,
+        use_navigation,
+        use_completeness,
+    )
+}
+
+mod normalization_tests {
+    use crate::smart_rag::assessment::normalize_json_response;
+
+    #[test]
+    fn normalizes_fenced_json_without_repairing_invalid_json() {
+        let raw = r#"{"status":"answered"}"#;
+
+        let fenced = format!("```json\n{raw}\n```");
+        let unlabelled = format!("```\n{raw}\n```");
+
+        assert_eq!(normalize_json_response(raw), raw);
+        assert_eq!(normalize_json_response(&fenced), raw);
+        assert_eq!(normalize_json_response(&unlabelled), raw);
+
+        assert_eq!(normalize_json_response("  {invalid}  "), "{invalid}");
+
+        assert_eq!(normalize_json_response("```json\n{}"), "```json\n{}");
+    }
 }
