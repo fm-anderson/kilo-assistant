@@ -1,4 +1,4 @@
-use super::{LanguageModel, agy::Agy, groq::Groq, openrouter::OpenRouter};
+use super::{LanguageModel, agy::Agy, groq::Groq, openai::OpenAi, openrouter::OpenRouter};
 use std::collections::HashMap;
 use std::io;
 
@@ -13,15 +13,19 @@ pub(super) enum Provider {
     Agy,
     Groq,
     OpenRouter,
+    OpenAi,
 }
 
 impl Provider {
-    fn parse(name: &str) -> io::Result<Self> {
+    pub(super) fn parse(name: &str) -> io::Result<Self> {
         match name {
             "agy" => Ok(Self::Agy),
             "groq" => Ok(Self::Groq),
             "openrouter" => Ok(Self::OpenRouter),
-            _ => Err(invalid("LLM_PROVIDER must be agy, groq, or openrouter")),
+            "openai" => Ok(Self::OpenAi),
+            _ => Err(invalid(
+                "LLM_PROVIDER must be agy, groq, openrouter, or openai",
+            )),
         }
     }
 
@@ -30,6 +34,7 @@ impl Provider {
             Self::Agy => "AGY",
             Self::Groq => "GROQ",
             Self::OpenRouter => "OPENROUTER",
+            Self::OpenAi => "OPENAI",
         }
     }
 
@@ -38,16 +43,22 @@ impl Provider {
             Self::Agy => "gemini-3.8-flash-low",
             Self::Groq => "openai/gpt-oss-120b",
             Self::OpenRouter => "baidu/ernie-5.5-flash-preview:free",
+            Self::OpenAi => "gpt-6-luna",
         }
     }
 
-    fn create(self, key: Option<&str>, model: String) -> io::Result<Box<dyn LanguageModel>> {
+    pub(super) fn create(
+        self,
+        key: Option<&str>,
+        model: String,
+    ) -> io::Result<Box<dyn LanguageModel>> {
         let required_key =
             || key.ok_or_else(|| invalid(&format!("{}_KEY is required", self.prefix())));
         match self {
             Self::Agy => Ok(Box::new(Agy::new(model))),
             Self::Groq => Ok(Box::new(Groq::new(required_key()?, model)?)),
             Self::OpenRouter => Ok(Box::new(OpenRouter::new(required_key()?, model)?)),
+            Self::OpenAi => Ok(Box::new(OpenAi::new(required_key()?, model)?)),
         }
     }
 }

@@ -5,7 +5,7 @@ use std::time::Instant;
 pub(crate) fn contextualize_index(args: &[String]) {
     if args.len() < 2 {
         eprintln!(
-            "Usage: signal-knowledge-bot --contextualize-index <database.db> [--provider agy|groq|openrouter] [--model MODEL] [--max-pages N]"
+            "Usage: signal-knowledge-bot --contextualize-index <database.db> [--provider agy|groq|openrouter|openai] [--model MODEL] [--max-pages N]"
         );
         std::process::exit(1);
     }
@@ -44,7 +44,7 @@ pub(crate) fn contextualize_index(args: &[String]) {
 pub(crate) fn summarize_documents(args: &[String]) {
     if args.len() < 2 {
         eprintln!(
-            "Usage: signal-knowledge-bot --summarize-documents <database.db> [--provider agy|groq|openrouter] [--model MODEL] [--max-items N] [--document DOCUMENT]"
+            "Usage: signal-knowledge-bot --summarize-documents <database.db> [--provider agy|groq|openrouter|openai] [--model MODEL] [--max-items N] [--document DOCUMENT]"
         );
         std::process::exit(1);
     }

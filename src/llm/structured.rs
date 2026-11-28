@@ -1,6 +1,6 @@
 //! Structured generation for ingestion. Model transport is separate from
 //! contextualization and navigation-summary validation.
-use super::{LanguageModel, groq::Groq, openrouter::OpenRouter};
+use super::{LanguageModel, settings::Provider};
 use serde_json::Value;
 use std::io;
 use std::process::Command;
@@ -24,19 +24,14 @@ impl ConfiguredGenerator {
         if model.trim().is_empty() {
             return Err(invalid("Generation model must not be empty"));
         }
-        let backend = match provider {
-            "agy" => Backend::Agy {
+        let backend = match Provider::parse(provider)? {
+            Provider::Agy => Backend::Agy {
                 model: model.to_owned(),
             },
-            "groq" => {
-                let key = super::settings::generation_key("GROQ_KEY")?;
-                Backend::Hosted(Box::new(Groq::new(&key, model.to_owned())?))
+            hosted => {
+                let key = super::settings::generation_key(&format!("{}_KEY", hosted.prefix()))?;
+                Backend::Hosted(hosted.create(Some(&key), model.to_owned())?)
             }
-            "openrouter" => {
-                let key = super::settings::generation_key("OPENROUTER_KEY")?;
-                Backend::Hosted(Box::new(OpenRouter::new(&key, model.to_owned())?))
-            }
-            _ => return Err(invalid("--provider must be agy, groq, or openrouter")),
         };
         Ok(Self { backend })
     }

@@ -700,6 +700,7 @@ mod settings_tests {
     fn provider_selection_loads_only_active_model_roles() {
         for (provider, prefix) in [
             ("openrouter", "OPENROUTER"),
+            ("openai", "OPENAI"),
             ("groq", "GROQ"),
             ("agy", "AGY"),
         ] {
@@ -753,7 +754,78 @@ mod settings_tests {
         assert!(config(&[("LLM_PROVIDER", "unknown")]).is_err());
         assert!(config(&[("LLM_PROVIDER", "groq")]).is_err());
         assert!(config(&[("LLM_PROVIDER", "openrouter")]).is_err());
+        assert!(config(&[("LLM_PROVIDER", "openai")]).is_err());
+        let openai = config(&[("LLM_PROVIDER", "openai"), ("OPENAI_KEY", "test-key")]).unwrap();
+        assert_eq!(openai.primary, "gpt-6-luna");
+        assert!(openai.fallback.is_none());
+        assert!(openai.research.is_none());
         assert!(config(&[("AGY_MODEL_FALLBACK", "")]).is_err());
         assert!(config(&[("AGY_MODEL_RESEARCH", "")]).is_err());
     }
+}
+
+#[test]
+fn openai_request_preserves_roles_and_disables_storage() {
+    let input = r#"{"user_request":"Question","sources":[]}"#;
+    let body = openai::build_request("gpt-6-luna", "Only sources", input);
+    assert_eq!(body["model"], "gpt-6-luna");
+    assert_eq!(body["instructions"], "Only sources");
+    assert_eq!(body["input"], input);
+    assert_eq!(body["store"], false);
+    assert_eq!(body["stream"], false);
+    assert_eq!(body["max_output_tokens"], 8192);
+    for field in ["tools", "previous_response_id", "conversation", "reasoning"] {
+        assert!(body.get(field).is_none());
+    }
+}
+
+#[test]
+fn openai_extracts_text_not_reasoning_from_responses() {
+    let response = serde_json::json!({
+        "status": "completed",
+        "output": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "not an answer"}]},
+            {"type": "message", "role": "assistant", "status": "completed", "content": [
+                {"type": "output_text", "text": "Supported answer "},
+                {"type": "output_text", "text": "[S1]."}
+            ]}
+        ],
+        "usage": {"input_tokens": 100, "output_tokens": 30, "total_tokens": 130,
+                  "output_tokens_details": {"reasoning_tokens": 20}}
+    });
+    let answer = openai::parse_response(&serde_json::to_vec(&response).unwrap()).unwrap();
+    assert_eq!(answer, "Supported answer [S1].");
+    assert_eq!(
+        render_citations(&answer, &sources()).unwrap(),
+        "Supported answer.\n\nSources:\n• policy.pdf, Page 3"
+    );
+}
+
+#[test]
+fn openai_rejects_incomplete_refused_and_unexpected_responses() {
+    for response in [
+        serde_json::json!({"status":"incomplete", "output": []}),
+        serde_json::json!({"status":"failed", "output": []}),
+        serde_json::json!({"status":"completed", "output": []}),
+        serde_json::json!({"status":"completed", "output": [{"type":"function_call"}]}),
+        serde_json::json!({"status":"completed", "output": [{"type":"message", "role":"assistant", "status":"completed", "content":[{"type":"refusal", "refusal":"no"}]}]}),
+        serde_json::json!({"status":"completed", "output": [{"type":"message", "role":"assistant", "status":"completed", "content":[{"type":"output_text", "text":" "}]}]}),
+    ] {
+        let error = openai::parse_response(&serde_json::to_vec(&response).unwrap()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+    assert!(openai::parse_response(b"not JSON").is_err());
+}
+
+#[test]
+fn openai_http_errors_use_shared_fallback_policy() {
+    for status in [408, 429, 500, 503] {
+        let error = openai::http_error(status, Some("3"));
+        assert!(retry::fallback_eligible(&error));
+        assert!(error.to_string().contains(&format!("OpenAI HTTP {status}")));
+    }
+    for status in [400, 401, 403, 404, 422] {
+        assert!(!retry::fallback_eligible(&openai::http_error(status, None)));
+    }
+    assert!(openai::OpenAi::new("invalid\nkey", "gpt-6-luna".into()).is_err());
 }

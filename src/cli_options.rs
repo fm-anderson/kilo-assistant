@@ -46,7 +46,7 @@ pub fn parse<'a>(args: &'a [String], kind: Kind) -> Result<GenerationOptions<'a>
         position += 2;
     }
     if options.provider != "agy" && !explicit_model {
-        return Err("--model is required with Groq and OpenRouter".into());
+        return Err("--model is required with a hosted provider".into());
     }
     Ok(options)
 }
@@ -73,6 +73,9 @@ mod tests {
             (contextual.provider, contextual.model, contextual.limit),
             ("agy", "gemini-3.8-flash-low", 10)
         );
+        let openai = args(&["--provider", "openai", "--model", "gpt-6-luna"]);
+        let chosen = parse(&openai, Kind::Contextualize).unwrap();
+        assert_eq!((chosen.provider, chosen.model), ("openai", "gpt-6-luna"));
         let arguments = args(&[
             "--provider",
             "groq",
@@ -99,6 +102,7 @@ mod tests {
     fn rejects_missing_models_and_invalid_or_unrecognized_options() {
         for values in [
             vec!["--provider", "openrouter"],
+            vec!["--provider", "openai"],
             vec!["--model", ""],
             vec!["--model", "--max-items"],
             vec!["--max-items", "0"],

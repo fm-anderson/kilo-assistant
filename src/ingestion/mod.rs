@@ -26,7 +26,7 @@ struct Options {
 }
 
 pub fn usage() -> &'static str {
-    "Usage: signal-knowledge-bot ingest <pdf-directory> <database.db> [--provider agy|groq|openrouter] [--model MODEL] [--rebuild] [--prune]"
+    "Usage: signal-knowledge-bot ingest <pdf-directory> <database.db> [--provider agy|groq|openrouter|openai] [--model MODEL] [--rebuild] [--prune]"
 }
 
 fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
@@ -49,8 +49,8 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
             "--prune" => opts.prune = true,
             "--provider" => {
                 let value = args.get(pos + 1).ok_or("Missing value for --provider")?;
-                if !matches!(value.as_str(), "agy" | "groq" | "openrouter") {
-                    return Err("--provider must be agy, groq, or openrouter".into());
+                if !matches!(value.as_str(), "agy" | "groq" | "openrouter" | "openai") {
+                    return Err("--provider must be agy, groq, openrouter, or openai".into());
                 }
                 opts.provider.clone_from(value);
                 pos += 1;
@@ -69,7 +69,7 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
         pos += 1;
     }
     if opts.provider != "agy" && !explicitly_selected_model {
-        return Err("--model is required when using Groq or OpenRouter for ingestion".into());
+        return Err("--model is required when using a hosted provider for ingestion".into());
     }
     if opts.source == opts.database {
         return Err("PDF directory and database cannot be the same path".into());
