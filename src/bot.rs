@@ -6,10 +6,17 @@ pub enum Destination {
     Group(String),
 }
 
+pub struct Mention {
+    pub number: Option<String>,
+    pub start: usize,
+    pub length: usize,
+}
+
 pub struct IncomingMessage {
     pub sender: String,
     pub text: String,
     pub group_id: Option<String>,
+    pub mentions: Vec<Mention>,
 }
 
 pub struct OutgoingMessage {
@@ -69,6 +76,7 @@ mod tests {
                 sender: "test-user".to_string(),
                 text: text.to_string(),
                 group_id: None,
+                mentions: Vec::new(),
             };
 
             let reply = handle_message_with_answer(&incoming, |_| {
@@ -90,6 +98,7 @@ mod tests {
                 sender: "test-user".to_string(),
                 text: "  What is SF 91?  ".to_string(),
                 group_id,
+                mentions: Vec::new(),
             };
 
             let reply = handle_message_with_answer(&incoming, |question| {
@@ -114,6 +123,7 @@ mod tests {
             sender: "test-user".to_string(),
             text: "What is SF 91?".to_string(),
             group_id: Some("group-abc".to_string()),
+            mentions: Vec::new(),
         };
 
         for outcome in [

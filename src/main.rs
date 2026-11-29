@@ -57,6 +57,7 @@ fn main() {
                 sender: "test-user".to_string(),
                 text: args.join(" "),
                 group_id: None,
+                mentions: Vec::new(),
             };
 
             let outgoing = bot::handle_message(&incoming);

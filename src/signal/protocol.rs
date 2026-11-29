@@ -1,4 +1,4 @@
-use crate::bot::{Destination, IncomingMessage, OutgoingMessage};
+use crate::bot::{Destination, IncomingMessage, Mention, OutgoingMessage};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 
@@ -27,10 +27,28 @@ pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
         .and_then(|id| id.as_str())
         .map(|id| id.to_string());
 
+    let mentions = data_message
+        .get("mentions")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|mention| {
+            Some(Mention {
+                number: mention
+                    .get("number")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                start: usize::try_from(mention.get("start")?.as_u64()?).ok()?,
+                length: usize::try_from(mention.get("length")?.as_u64()?).ok()?,
+            })
+        })
+        .collect();
+
     Some(IncomingMessage {
         sender,
         text,
         group_id,
+        mentions,
     })
 }
 
@@ -47,7 +65,12 @@ pub(super) fn read_signal_message(
         let json: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        if json["method"] != "receive" || json.pointer("/params/envelope/dataMessage").is_none() {
+        if json["method"] != "receive"
+            || json
+                .pointer("/params/envelope/dataMessage/message")
+                .and_then(|value| value.as_str())
+                .is_none()
+        {
             continue;
         }
 
@@ -112,7 +135,11 @@ pub(super) fn read_send_ack(
 
         // preserve notifications arriving before acknowledgment.
         if response["method"] == "receive" {
-            if response.pointer("/params/envelope/dataMessage").is_some() {
+            if response
+                .pointer("/params/envelope/dataMessage/message")
+                .and_then(|value| value.as_str())
+                .is_some()
+            {
                 let message = parse_signal_notification(&line).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "Invalid Signal data message")
                 })?;

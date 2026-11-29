@@ -1,3 +1,4 @@
+use super::activation::GroupActivation;
 use super::protocol::{read_send_ack, read_signal_message, write_signal_reply};
 use crate::bot::{IncomingMessage, OutgoingMessage};
 use std::collections::VecDeque;
@@ -44,13 +45,16 @@ pub fn run_socket_client(
         Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
     };
 
+    let activation = GroupActivation::load()?;
+    activation.log();
+
     let mut delay = INITIAL_RECONNECT_DELAY;
     loop {
         match UnixStream::connect(path) {
             Ok(socket) => {
                 eprintln!("Connected to Signal daemon");
                 delay = INITIAL_RECONNECT_DELAY;
-                match run_connection(socket, account.as_deref(), &mut handle) {
+                match run_connection(socket, account.as_deref(), &activation, &mut handle) {
                     Ok(()) => eprintln!("Signal daemon disconnected"),
                     Err(error) => eprintln!("Signal session ended: {error}"),
                 }
@@ -70,6 +74,7 @@ pub fn run_socket_client(
 pub(super) fn run_connection(
     socket: UnixStream,
     account: Option<&str>,
+    activation: &GroupActivation,
     handle: &mut impl FnMut(&IncomingMessage) -> OutgoingMessage,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(socket);
@@ -78,7 +83,7 @@ pub(super) fn run_connection(
     let mut pending = VecDeque::new();
 
     loop {
-        let incoming = if let Some(message) = pending.pop_front() {
+        let mut incoming = if let Some(message) = pending.pop_front() {
             message
         } else {
             let Some(message) = read_signal_message(&mut reader)? else {
@@ -87,6 +92,10 @@ pub(super) fn run_connection(
 
             message
         };
+
+        if !activation.prepare(&mut incoming) {
+            continue;
+        }
 
         let outgoing = handle(&incoming);
 

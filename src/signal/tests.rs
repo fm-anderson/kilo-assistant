@@ -14,7 +14,7 @@ fn group_messages_reply_to_group() {
             "envelope": {
                 "sourceNumber": "+15550000001",
                 "dataMessage": {
-                    "message": "ping",
+                    "message": "!rhino ping",
                     "groupInfo": {
                         "groupId": "group-abc"
                     }
@@ -23,8 +23,13 @@ fn group_messages_reply_to_group() {
         }
     });
 
-    let incoming = parse_signal_notification(&notification.to_string())
+    let mut incoming = parse_signal_notification(&notification.to_string())
         .expect("Expected a valid group message");
+    assert!(
+        super::GroupActivation::new("rhino", None)
+            .unwrap()
+            .prepare(&mut incoming)
+    );
 
     assert_eq!(incoming.group_id.as_deref(), Some("group-abc"));
 
@@ -264,6 +269,7 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
     use super::socket::run_connection;
     use std::time::Duration;
 
+    let activation = super::GroupActivation::new("rhino", None).unwrap();
     let mut handled = Vec::new();
     let mut handler = |message: &crate::bot::IncomingMessage| {
         handled.push(message.text.clone());
@@ -301,7 +307,7 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
                 .unwrap();
             }
         });
-        let result = run_connection(bot, None, &mut handler);
+        let result = run_connection(bot, None, &activation, &mut handler);
         daemon_thread.join().unwrap();
         if acknowledge {
             assert!(result.is_ok());
@@ -311,5 +317,233 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
             assert!(error.to_string().contains("reply will not be retried"));
         }
     }
+    assert_eq!(handled, ["ping", "/help"]);
+}
+
+const BOT_NUMBER: &str = "+15550000099";
+
+fn group_notification(text: &str, mentions: serde_json::Value) -> String {
+    serde_json::json!({
+        "method": "receive",
+        "params": { "envelope": {
+            "sourceNumber": "+15550000001",
+            "dataMessage": {
+                "message": text,
+                "groupInfo": { "groupId": "group-abc" },
+                "mentions": mentions
+            }
+        }}
+    })
+    .to_string()
+}
+
+fn group_activation() -> super::GroupActivation {
+    super::GroupActivation::new("rhino", Some(BOT_NUMBER.to_string())).unwrap()
+}
+
+#[test]
+fn group_prefix_must_be_an_exact_leading_command() {
+    let activation = group_activation();
+    for (text, expected) in [
+        ("!rhino ping", Some("ping")),
+        ("  !RHINO\t/help  ", Some("/help")),
+        ("!rhino", Some("")),
+        ("ping", None),
+        ("/help", None),
+        ("@rhino ping", None),
+        ("!rhinobot ping", None),
+        ("hello !rhino ping", None),
+        ("!other ping", None),
+    ] {
+        let mut incoming =
+            parse_signal_notification(&group_notification(text, serde_json::json!([]))).unwrap();
+        assert_eq!(
+            activation.prepare(&mut incoming),
+            expected.is_some(),
+            "{text}"
+        );
+        if let Some(expected) = expected {
+            assert_eq!(incoming.text, expected);
+        }
+    }
+    let renamed = super::GroupActivation::new("dispatch", None).unwrap();
+    let mut incoming =
+        parse_signal_notification(&group_notification("!dispatch ping", serde_json::json!([])))
+            .unwrap();
+    assert!(renamed.prepare(&mut incoming));
+    assert_eq!(incoming.text, "ping");
+}
+
+#[test]
+fn native_mentions_match_bot_identity_and_strip_utf16_spans() {
+    let activation = group_activation();
+    for (text, mentions, expected) in [
+        (
+            "\u{fffc} ping",
+            serde_json::json!([{"number": BOT_NUMBER, "uuid": "ignored", "start": 0, "length": 1}]),
+            "ping",
+        ),
+        (
+            "ping \u{fffc}",
+            serde_json::json!([{"number": BOT_NUMBER, "uuid": null, "start": 5, "length": 1}]),
+            "ping",
+        ),
+        (
+            "\u{1f680} \u{fffc} question?",
+            serde_json::json!([{"number": BOT_NUMBER, "start": 3, "length": 1}]),
+            "\u{1f680}   question?",
+        ),
+        (
+            "\u{fffc} !Rhino ping",
+            serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}]),
+            "ping",
+        ),
+        (
+            "\u{fffc} ping \u{fffc}",
+            serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}, {"number": BOT_NUMBER, "start": 7, "length": 1}]),
+            "ping",
+        ),
+    ] {
+        let mut incoming = parse_signal_notification(&group_notification(text, mentions)).unwrap();
+        assert!(activation.prepare(&mut incoming));
+        assert_eq!(incoming.text, expected);
+    }
+    let no_account = super::GroupActivation::new("rhino", None).unwrap();
+    let mut incoming = parse_signal_notification(&group_notification(
+        "\u{fffc} ping",
+        serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}]),
+    ))
+    .unwrap();
+    assert!(!no_account.prepare(&mut incoming));
+}
+
+#[test]
+fn other_mentions_and_malformed_spans_do_not_activate() {
+    let activation = group_activation();
+    for mentions in [
+        serde_json::json!([]),
+        serde_json::json!([{"uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "start": 0, "length": 1}]),
+        serde_json::json!([{"number": "+15550000002", "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "start": 0, "length": 1}]),
+        serde_json::json!([{"number": BOT_NUMBER, "start": 100, "length": 1}]),
+        serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 0}]),
+        serde_json::json!([{"number": BOT_NUMBER, "start": -1, "length": 1}]),
+    ] {
+        let mut incoming =
+            parse_signal_notification(&group_notification("\u{fffc} ping", mentions)).unwrap();
+        assert!(!activation.prepare(&mut incoming));
+    }
+    let mut incoming = parse_signal_notification(&group_notification(
+        "\u{1f680} ping",
+        serde_json::json!([{"number": BOT_NUMBER, "start": 1, "length": 1}]),
+    ))
+    .unwrap();
+    assert!(!activation.prepare(&mut incoming));
+}
+
+#[test]
+fn direct_messages_do_not_require_or_strip_group_activation() {
+    let activation = group_activation();
+    for text in ["ping", "/help", "What is SF 91?", "!rhino ping"] {
+        let raw = serde_json::json!({"method": "receive", "params": {"envelope": {
+            "sourceNumber": "+15550000001", "dataMessage": {"message": text}
+        }}})
+        .to_string();
+        let mut incoming = parse_signal_notification(&raw).unwrap();
+        assert!(activation.prepare(&mut incoming));
+        assert_eq!(incoming.text, text);
+    }
+}
+
+#[test]
+fn activation_config_rejects_invalid_name() {
+    for name in ["", "!rhino", "two words", "rhino.bot"] {
+        assert!(super::GroupActivation::new(name, None).is_err());
+    }
+    assert!(super::GroupActivation::new("Rhino_2-test", Some(BOT_NUMBER.to_string())).is_ok());
+}
+
+#[test]
+fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
+    use super::socket::run_connection;
+    use std::time::Duration;
+
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    let timeout = Some(Duration::from_secs(2));
+    bot.set_read_timeout(timeout).unwrap();
+    daemon.set_read_timeout(timeout).unwrap();
+    let daemon_thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        for text in ["ping", "!rhino ping"] {
+            writeln!(
+                reader.get_mut(),
+                "{}",
+                group_notification(text, serde_json::json!([]))
+            )
+            .unwrap();
+        }
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["id"], 1);
+        assert_eq!(request["params"]["message"], "pong");
+        assert_eq!(request["params"]["groupId"], "group-abc");
+
+        // A reaction has no text. Ordinary chatter and a mention of another
+        // account must not trigger a send, including while waiting for the ack.
+        let reaction = serde_json::json!({"method": "receive", "params": {"envelope": {
+            "sourceNumber": "+15550000001", "dataMessage": {"message": null, "reaction": {"emoji": "x"}}
+        }}});
+        writeln!(reader.get_mut(), "{reaction}").unwrap();
+        writeln!(
+            reader.get_mut(),
+            "{}",
+            group_notification("/help", serde_json::json!([]))
+        )
+        .unwrap();
+        writeln!(
+            reader.get_mut(),
+            "{}",
+            group_notification(
+                "\u{fffc} ping",
+                serde_json::json!([{"number": "+15550000002", "start": 0, "length": 1}])
+            )
+        )
+        .unwrap();
+        writeln!(
+            reader.get_mut(),
+            "{}",
+            group_notification(
+                "\u{fffc} /help",
+                serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}])
+            )
+        )
+        .unwrap();
+        writeln!(
+            reader.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{}}}}"#
+        )
+        .unwrap();
+
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["id"], 2);
+        assert_eq!(
+            request["params"]["message"],
+            "Available commands: /help, ping"
+        );
+        writeln!(
+            reader.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{}}}}"#
+        )
+        .unwrap();
+    });
+    let mut handled = Vec::new();
+    let result = run_connection(bot, None, &group_activation(), &mut |incoming| {
+        handled.push(incoming.text.clone());
+        handle_message(incoming)
+    });
+    daemon_thread.join().unwrap();
+    result.unwrap();
     assert_eq!(handled, ["ping", "/help"]);
 }

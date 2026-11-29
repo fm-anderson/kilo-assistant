@@ -64,8 +64,20 @@ pub(crate) fn socket_client(args: &[String]) {
 pub(crate) fn signal_json(args: &[String]) {
     let raw_json = args[1..].join(" ");
 
+    let activation = match signal::GroupActivation::load() {
+        Ok(activation) => activation,
+        Err(error) => {
+            eprintln!("Signal configuration error: {error}");
+            std::process::exit(1);
+        }
+    };
+
     match signal::parse_signal_notification(&raw_json) {
-        Some(incoming) => {
+        Some(mut incoming) => {
+            if !activation.prepare(&mut incoming) {
+                println!("Group message ignored");
+                return;
+            }
             let outgoing = bot::handle_message(&incoming);
 
             println!("Destination: {:?}", outgoing.destination);
