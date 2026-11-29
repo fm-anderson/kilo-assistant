@@ -6,6 +6,9 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
+const EXPECTED_DIRECT_HELP: &str = "Document Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /whoami — Your Signal ID\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
+const EXPECTED_GROUP_HELP: &str = "Document Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
+
 #[test]
 fn group_messages_reply_to_group() {
     let notification = serde_json::json!({
@@ -144,10 +147,7 @@ fn socket_reads_separate_json_messages() {
     assert_eq!(second.text, "/help");
 
     assert_eq!(handle_message(&first).text, "pong");
-    assert_eq!(
-        handle_message(&second).text,
-        "Available commands: /help, ping"
-    );
+    assert_eq!(handle_message(&second).text, EXPECTED_DIRECT_HELP);
 
     assert!(read_signal_message(&mut reader).unwrap().is_none());
 }
@@ -278,7 +278,7 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
 
     for (question, expected_reply, acknowledge) in [
         ("ping", "pong", false),
-        ("/help", "Available commands: /help, ping", true),
+        ("/help", EXPECTED_DIRECT_HELP, true),
     ] {
         let (bot, daemon) = UnixStream::pair().unwrap();
         let timeout = Some(Duration::from_secs(2));
@@ -528,10 +528,7 @@ fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
         reader.read_line(&mut line).unwrap();
         let request: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(request["id"], 2);
-        assert_eq!(
-            request["params"]["message"],
-            "Available commands: /help, ping"
-        );
+        assert_eq!(request["params"]["message"], EXPECTED_GROUP_HELP);
         writeln!(
             reader.get_mut(),
             r#"{{"jsonrpc":"2.0","id":2,"result":{{}}}}"#
@@ -546,4 +543,43 @@ fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
     daemon_thread.join().unwrap();
     result.unwrap();
     assert_eq!(handled, ["ping", "/help"]);
+}
+
+#[test]
+fn whoami_preserves_both_sender_fields_and_handles_missing_values() {
+    for (uuid, phone) in [
+        (
+            Some("12345678-1234-1234-1234-123456789abc"),
+            Some("+15550000001"),
+        ),
+        (Some("12345678-1234-1234-1234-123456789abc"), None),
+        (None, Some("+15550000001")),
+    ] {
+        let notification = serde_json::json!({
+            "method": "receive",
+            "params": {"envelope": {
+                "sourceUuid": uuid,
+                "sourceNumber": phone,
+                "dataMessage": {"message": "/whoami"}
+            }}
+        });
+        let incoming = parse_signal_notification(&notification.to_string()).unwrap();
+        assert_eq!(incoming.sender_uuid.as_deref(), uuid);
+        assert_eq!(incoming.sender_phone.as_deref(), phone);
+        let reply = crate::bot::handle_message_with_answer(&incoming, |_| {
+            panic!("Identity command must not invoke answering");
+        });
+        assert_eq!(
+            reply.text,
+            format!(
+                "Your Signal Identity\n\n• ID: {}\n• Phone: {}",
+                uuid.unwrap_or("Not available"),
+                phone.unwrap_or("Not available")
+            )
+        );
+        assert_eq!(
+            reply.destination,
+            Destination::Direct(phone.or(uuid).unwrap().to_string())
+        );
+    }
 }

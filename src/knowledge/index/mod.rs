@@ -45,6 +45,14 @@ impl SqliteIndex {
         &self.connection
     }
 
+    pub(crate) fn indexed_documents(&self) -> rusqlite::Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT path FROM documents ORDER BY path")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
+
     // The same terminology and concept expansion must apply to both FTS5 indexes.
     fn expand_question(&self, question: &str) -> String {
         let mut expanded = self.terminology.expand(question);

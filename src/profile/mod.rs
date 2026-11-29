@@ -8,7 +8,9 @@ use std::path::{Component, Path};
 #[cfg(test)]
 mod tests;
 
-const HELP_ALIASES: &[&str] = &["help", "menu", "commands", "start"];
+mod core;
+use self::core::CoreCommand;
+pub(crate) use self::core::Runtime;
 const EMPTY_REPLY: &str = "Please send a question or use /help.";
 
 #[derive(Deserialize)]
@@ -137,7 +139,7 @@ impl Profile {
             let mut keys = std::collections::HashSet::new();
             for alias in std::iter::once(&definition.command).chain(&definition.aliases) {
                 let key = normalize(alias);
-                if key.is_empty() || key == "ping" || HELP_ALIASES.contains(&key.as_str()) {
+                if key.is_empty() || CoreCommand::find(&key).is_some() {
                     return Err(invalid(&format!(
                         "Invalid or reserved command alias: {alias}"
                     )));
@@ -188,9 +190,6 @@ impl Profile {
     }
 
     fn help(&self, group: bool) -> String {
-        if self.commands.is_empty() {
-            return "Available commands: /help, ping".to_string();
-        }
         let mut lines = vec![
             format!("{} — {}", self.name, self.specialty),
             String::new(),
@@ -207,25 +206,29 @@ impl Profile {
                 ));
             }
         }
-        lines.extend([
-            "• /help — Command list".to_string(),
-            "• ping — Connection check".to_string(),
-        ]);
+        lines.extend(CoreCommand::help_lines(group));
         lines.push("\nAsk a document question in plain English.".to_string());
         lines.join("\n")
     }
 
     /// Return None only when the original message should be handled as a document question.
     pub(crate) fn route(&self, text: &str, group: bool) -> Option<String> {
+        self.route_with_runtime(text, group, None, None)
+    }
+
+    pub(crate) fn route_with_runtime(
+        &self,
+        text: &str,
+        group: bool,
+        sender: Option<&crate::bot::IncomingMessage>,
+        runtime: Option<&Runtime<'_>>,
+    ) -> Option<String> {
         let key = normalize(text);
         if key.is_empty() {
             return Some(EMPTY_REPLY.to_string());
         }
-        if key == "ping" {
-            return Some("pong".to_string());
-        }
-        if HELP_ALIASES.contains(&key.as_str()) {
-            return Some(self.help(group));
+        if let Some(command) = CoreCommand::find(&key) {
+            return Some(command.reply(self, group, sender, runtime));
         }
         if let Some(index) = self.aliases.get(&key) {
             let command = &self.commands[*index];

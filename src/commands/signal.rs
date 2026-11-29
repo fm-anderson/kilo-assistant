@@ -36,8 +36,13 @@ pub(crate) fn socket_client(args: &[String]) {
     let model = load_language_model();
     let rag_config = load_rag_config();
 
+    let runtime = crate::profile::Runtime {
+        index: &index,
+        rag: rag_config,
+    };
+
     let result = signal::run_socket_client(Path::new(&args[1]), |incoming| {
-        bot::handle_profile_message_with_answer(incoming, &profile, |question| {
+        bot::handle_profile_message_with_runtime(incoming, &profile, Some(&runtime), |question| {
             let started = Instant::now();
             let result =
                 match answering::answer(&index, &model, question, &instructions, rag_config) {

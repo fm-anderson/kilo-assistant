@@ -14,6 +14,8 @@ pub struct Mention {
 
 pub struct IncomingMessage {
     pub sender: String,
+    pub sender_uuid: Option<String>,
+    pub sender_phone: Option<String>,
     pub text: String,
     pub group_id: Option<String>,
     pub mentions: Vec<Mention>,
@@ -53,9 +55,23 @@ pub(crate) fn handle_profile_message_with_answer(
     profile: &crate::profile::Profile,
     answer: impl FnOnce(&str) -> io::Result<String>,
 ) -> OutgoingMessage {
+    handle_profile_message_with_runtime(message, profile, None, answer)
+}
+
+pub(crate) fn handle_profile_message_with_runtime(
+    message: &IncomingMessage,
+    profile: &crate::profile::Profile,
+    runtime: Option<&crate::profile::Runtime<'_>>,
+    answer: impl FnOnce(&str) -> io::Result<String>,
+) -> OutgoingMessage {
     let question = message.text.trim();
 
-    let text = match profile.route(question, message.group_id.is_some()) {
+    let text = match profile.route_with_runtime(
+        question,
+        message.group_id.is_some(),
+        Some(message),
+        runtime,
+    ) {
         Some(response) => response,
         None if question.split_whitespace().count() < 3 => {
             "Please enter a complete question or type /help for available commands.".to_string()
@@ -89,11 +105,12 @@ mod tests {
     fn commands_and_empty_messages_skip_answering() {
         for (text, expected) in [
             (" PING ", "pong"),
-            ("/HELP", "Available commands: /help, ping"),
             ("   ", "Please send a question or use /help."),
         ] {
             let incoming = IncomingMessage {
                 sender: "test-user".to_string(),
+                sender_uuid: None,
+                sender_phone: None,
                 text: text.to_string(),
                 group_id: None,
                 mentions: Vec::new(),
@@ -117,6 +134,8 @@ mod tests {
             for text in ["Inspection", "Vehicle maintenance", "  SF\t91?  "] {
                 let incoming = IncomingMessage {
                     sender: "test-user".to_string(),
+                    sender_uuid: None,
+                    sender_phone: None,
                     text: text.to_string(),
                     group_id: group_id.clone(),
                     mentions: Vec::new(),
@@ -145,6 +164,8 @@ mod tests {
     fn three_word_questions_reach_answering() {
         let incoming = IncomingMessage {
             sender: "test-user".to_string(),
+            sender_uuid: None,
+            sender_phone: None,
             text: "  What is OLVIMS?  ".to_string(),
             group_id: None,
             mentions: Vec::new(),
@@ -162,6 +183,8 @@ mod tests {
         for group_id in [None, Some("group-abc".to_string())] {
             let incoming = IncomingMessage {
                 sender: "test-user".to_string(),
+                sender_uuid: None,
+                sender_phone: None,
                 text: "  What is SF 91?  ".to_string(),
                 group_id,
                 mentions: Vec::new(),
@@ -187,6 +210,8 @@ mod tests {
     fn failed_or_empty_answers_produce_a_fallback() {
         let incoming = IncomingMessage {
             sender: "test-user".to_string(),
+            sender_uuid: None,
+            sender_phone: None,
             text: "What is SF 91?".to_string(),
             group_id: Some("group-abc".to_string()),
             mentions: Vec::new(),

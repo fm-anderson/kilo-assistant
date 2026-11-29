@@ -56,6 +56,8 @@ fn main() {
         _ => {
             let incoming = bot::IncomingMessage {
                 sender: "test-user".to_string(),
+                sender_uuid: None,
+                sender_phone: None,
                 text: args.join(" "),
                 group_id: None,
                 mentions: Vec::new(),

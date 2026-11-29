@@ -12,11 +12,21 @@ pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
     let envelope = json.get("params")?.get("envelope")?;
     let data_message = envelope.get("dataMessage")?;
 
-    let sender = envelope
-        .get("sourceNumber")
-        .and_then(|value| value.as_str())
-        .or_else(|| envelope.get("source").and_then(|value| value.as_str()))
-        .or_else(|| envelope.get("sourceUuid").and_then(|value| value.as_str()))?
+    let field = |key: &str| {
+        envelope
+            .get(key)
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.trim().is_empty())
+    };
+    let source = field("source");
+    let sender_phone = field("sourceNumber")
+        .or_else(|| source.filter(|value| value.starts_with('+')))
+        .map(str::to_owned);
+    let sender_uuid = field("sourceUuid").map(str::to_owned);
+    // Keep the existing recipient selection order independent of identity display.
+    let sender = field("sourceNumber")
+        .or(source)
+        .or_else(|| field("sourceUuid"))?
         .to_string();
 
     let text = data_message.get("message")?.as_str()?.to_string();
@@ -46,6 +56,8 @@ pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
 
     Some(IncomingMessage {
         sender,
+        sender_uuid,
+        sender_phone,
         text,
         group_id,
         mentions,

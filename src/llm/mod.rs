@@ -128,7 +128,7 @@ fn document_name(document: &str) -> &str {
         .unwrap_or(document)
 }
 
-fn publication_title(document: &str) -> String {
+pub(crate) fn publication_title(document: &str) -> String {
     let filename = document_name(document);
     let lower = filename.to_ascii_lowercase();
     let Some(stem) = lower.strip_suffix(".pdf") else {

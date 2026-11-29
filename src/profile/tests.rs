@@ -1,5 +1,11 @@
 use super::*;
-use crate::bot::{Destination, IncomingMessage, handle_profile_message_with_answer};
+use crate::bot::{
+    Destination, IncomingMessage, handle_profile_message_with_answer,
+    handle_profile_message_with_runtime,
+};
+use crate::knowledge::SqliteIndex;
+use crate::profile::core::format_manuals;
+use crate::smart_rag;
 
 fn bundled(name: &str) -> Profile {
     Profile::from_directory(
@@ -8,6 +14,33 @@ fn bundled(name: &str) -> Profile {
             .join(name),
     )
     .unwrap()
+}
+
+fn incoming(text: &str, group: bool) -> IncomingMessage {
+    IncomingMessage {
+        sender: "test-sender".to_string(),
+        sender_uuid: None,
+        sender_phone: None,
+        text: text.to_string(),
+        group_id: group.then(|| "test-group".to_string()),
+        mentions: Vec::new(),
+    }
+}
+
+fn reply(profile: &Profile, text: &str, group: bool, runtime: Option<&Runtime<'_>>) -> String {
+    let result =
+        handle_profile_message_with_runtime(&incoming(text, group), profile, runtime, |_| {
+            panic!("Core commands must not invoke retrieval");
+        });
+    assert_eq!(
+        result.destination,
+        if group {
+            Destination::Group("test-group".into())
+        } else {
+            Destination::Direct("test-sender".into())
+        }
+    );
+    result.text
 }
 
 #[test]
@@ -44,6 +77,8 @@ fn configured_commands_skip_model_and_preserve_destination() {
     let profile = fixture.load().unwrap();
     let message = IncomingMessage {
         sender: "sender".into(),
+        sender_uuid: None,
+        sender_phone: None,
         text: "quick check".into(),
         group_id: Some("group".into()),
         mentions: vec![],
@@ -61,6 +96,8 @@ fn document_questions_keep_original_punctuation() {
     let profile = fixture.load().unwrap();
     let message = IncomingMessage {
         sender: "sender".into(),
+        sender_uuid: None,
+        sender_phone: None,
         text: "  Can I use this equipment?  ".into(),
         group_id: None,
         mentions: vec![],
@@ -165,6 +202,30 @@ fn disabled_commands_do_not_load_content_or_appear_in_help() {
 #[test]
 fn duplicate_and_reserved_aliases_fail_at_startup() {
     let f = Fixture::new();
+    for alias in [
+        "status",
+        "info",
+        "manuals",
+        "manual",
+        "docs",
+        "documents",
+        "whoami",
+        "myid",
+        "id",
+        "version",
+        "about",
+        "ping",
+        "help",
+        "menu",
+        "commands",
+        "start",
+    ] {
+        f.write(
+            "commands.json",
+            &serde_json::json!([definition("alpha", alias, "reply.txt", true)]).to_string(),
+        );
+        assert!(f.load().is_err(), "Core alias accepted: {alias}");
+    }
     for definitions in [
         serde_json::json!([
             definition("alpha", "radio-check", "reply.txt", true),
@@ -210,4 +271,118 @@ fn symlinks_cannot_escape_profile_directory() {
         &serde_json::json!([definition("alpha", "alias", "escape.txt", true)]).to_string(),
     );
     assert!(f.load().is_err());
+}
+
+#[test]
+fn all_core_aliases_are_local() {
+    let profile = Profile::default();
+    for command in CoreCommand::ALL {
+        let expected = reply(&profile, command.aliases()[0], false, None);
+        for alias in command.aliases() {
+            assert_eq!(
+                reply(
+                    &profile,
+                    &format!(" /{}! ", alias.to_uppercase()),
+                    false,
+                    None
+                ),
+                expected
+            );
+        }
+    }
+    assert!(reply(&profile, "status", false, None).contains("Live runtime: Unavailable"));
+    assert_eq!(
+        reply(&profile, "manuals", false, None),
+        "Indexed publications are unavailable in this mode."
+    );
+    assert_eq!(
+        reply(&profile, "version", false, None),
+        concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(
+        reply(&profile, "about", false, None),
+        "Document Assistant — general document support\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType /help for available commands."
+    );
+}
+
+#[test]
+fn identity_is_direct_only_and_help_respects_scope() {
+    let profile = Profile::default();
+    assert_eq!(
+        reply(&profile, "myid", false, None),
+        "Your Signal Identity\n\n• ID: Not available\n• Phone: Not available"
+    );
+    let denied = reply(&profile, "whoami", true, None);
+    assert!(denied.contains("directly"));
+    assert!(!denied.contains("test-sender"));
+    let direct = reply(&profile, "help", false, None);
+    let group = reply(&profile, "help", true, None);
+    assert!(direct.contains("/whoami"));
+    assert!(!group.contains("/whoami"));
+    for name in ["/status", "/manuals", "/version", "/about"] {
+        assert!(direct.contains(name));
+        assert!(group.contains(name));
+    }
+}
+
+#[test]
+fn catalog_formats_publications_without_directory_paths() {
+    assert_eq!(
+        format_manuals(&[]),
+        "No publications are currently indexed."
+    );
+    assert_eq!(
+        format_manuals(&[
+            "/private/z-guide.pdf".into(),
+            "/private/dafi24-301.pdf".into()
+        ]),
+        "Indexed publications (2):\n• DAFI 24-301\n• z-guide.pdf"
+    );
+}
+
+#[test]
+fn runtime_commands_read_active_index_and_loaded_configuration() {
+    let dir = std::env::temp_dir().join(format!("bot-core-runtime-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let path = dir.join("index.db");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute_batch("PRAGMA user_version=2;
+        CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO settings VALUES ('terminology','{\"aliases\":{}}'), ('concept_rules','{\"rules\":[]}');
+        CREATE TABLE documents(id INTEGER PRIMARY KEY, path TEXT);
+        INSERT INTO documents(path) VALUES ('/private/dafi24-301.pdf'), ('/private/other.pdf');").unwrap();
+    drop(connection);
+    let index = SqliteIndex::open(&path).unwrap();
+    let runtime = Runtime {
+        index: &index,
+        rag: smart_rag::Config {
+            enabled: false,
+            navigation: true,
+            completeness: true,
+        },
+    };
+    let profile = Profile::default();
+    let status = reply(&profile, "info", false, Some(&runtime));
+    assert_eq!(
+        status,
+        format!(
+            "{} — System Status\n• Specialty: {}\n• Version: {}\n• Indexed documents: 2\n\n• Smart RAG: Disabled\n• Navigation: Disabled\n• Completeness: Disabled",
+            profile.name,
+            profile.specialty,
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    let manuals = reply(&profile, "docs", false, Some(&runtime));
+    assert_eq!(
+        manuals,
+        "Indexed publications (2):\n• DAFI 24-301\n• other.pdf"
+    );
+    assert!(!manuals.contains("/private"));
 }
