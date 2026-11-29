@@ -234,3 +234,82 @@ fn single_account_daemon_omits_account_param() {
     );
     assert_eq!(request["params"]["message"], "pong");
 }
+
+#[test]
+fn reconnect_backoff_is_bounded() {
+    use super::socket::next_reconnect_delay;
+    use std::time::Duration;
+
+    let mut delay = Duration::from_secs(1);
+    for expected in [2, 4, 8, 16, 30, 30] {
+        delay = next_reconnect_delay(delay);
+        assert_eq!(delay, Duration::from_secs(expected));
+    }
+}
+
+#[test]
+fn reconnect_retries_unavailable_socket_but_not_invalid_configuration() {
+    use super::socket::retryable_connect_error;
+
+    for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+        assert!(retryable_connect_error(&io::Error::from(kind)));
+    }
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidInput] {
+        assert!(!retryable_connect_error(&io::Error::from(kind)));
+    }
+}
+
+#[test]
+fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
+    use super::socket::run_connection;
+    use std::time::Duration;
+
+    let mut handled = Vec::new();
+    let mut handler = |message: &crate::bot::IncomingMessage| {
+        handled.push(message.text.clone());
+        handle_message(message)
+    };
+
+    for (question, expected_reply, acknowledge) in [
+        ("ping", "pong", false),
+        ("/help", "Available commands: /help, ping", true),
+    ] {
+        let (bot, daemon) = UnixStream::pair().unwrap();
+        let timeout = Some(Duration::from_secs(2));
+        bot.set_read_timeout(timeout).unwrap();
+        daemon.set_read_timeout(timeout).unwrap();
+        let daemon_thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(daemon);
+            let notification = serde_json::json!({
+                "method": "receive",
+                "params": { "envelope": {
+                    "sourceNumber": "+15550000001",
+                    "dataMessage": { "message": question }
+                }}
+            });
+            writeln!(reader.get_mut(), "{notification}").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["id"], 1);
+            assert_eq!(request["params"]["message"], expected_reply);
+            if acknowledge {
+                writeln!(
+                    reader.get_mut(),
+                    r#"{{"jsonrpc":"2.0","id":1,"result":{{}}}}"#
+                )
+                .unwrap();
+            }
+        });
+        let result = run_connection(bot, None, &mut handler);
+        daemon_thread.join().unwrap();
+        if acknowledge {
+            assert!(result.is_ok());
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            assert!(error.to_string().contains("reply will not be retried"));
+        }
+    }
+    assert_eq!(handled, ["ping", "/help"]);
+}
