@@ -14,7 +14,7 @@ fn group_messages_reply_to_group() {
             "envelope": {
                 "sourceNumber": "+15550000001",
                 "dataMessage": {
-                    "message": "!rhino ping",
+                    "message": "!bot ping",
                     "groupInfo": {
                         "groupId": "group-abc"
                     }
@@ -26,7 +26,7 @@ fn group_messages_reply_to_group() {
     let mut incoming = parse_signal_notification(&notification.to_string())
         .expect("Expected a valid group message");
     assert!(
-        super::GroupActivation::new("rhino", None)
+        super::GroupActivation::new("bot", None)
             .unwrap()
             .prepare(&mut incoming)
     );
@@ -269,7 +269,7 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
     use super::socket::run_connection;
     use std::time::Duration;
 
-    let activation = super::GroupActivation::new("rhino", None).unwrap();
+    let activation = super::GroupActivation::new("bot", None).unwrap();
     let mut handled = Vec::new();
     let mut handler = |message: &crate::bot::IncomingMessage| {
         handled.push(message.text.clone());
@@ -338,21 +338,21 @@ fn group_notification(text: &str, mentions: serde_json::Value) -> String {
 }
 
 fn group_activation() -> super::GroupActivation {
-    super::GroupActivation::new("rhino", Some(BOT_NUMBER.to_string())).unwrap()
+    super::GroupActivation::new("bot", Some(BOT_NUMBER.to_string())).unwrap()
 }
 
 #[test]
 fn group_prefix_must_be_an_exact_leading_command() {
     let activation = group_activation();
     for (text, expected) in [
-        ("!rhino ping", Some("ping")),
-        ("  !RHINO\t/help  ", Some("/help")),
-        ("!rhino", Some("")),
+        ("!bot ping", Some("ping")),
+        ("  !BOT\t/help  ", Some("/help")),
+        ("!bot", Some("")),
         ("ping", None),
         ("/help", None),
-        ("@rhino ping", None),
-        ("!rhinobot ping", None),
-        ("hello !rhino ping", None),
+        ("@bot ping", None),
+        ("!botbot ping", None),
+        ("hello !bot ping", None),
         ("!other ping", None),
     ] {
         let mut incoming =
@@ -394,7 +394,7 @@ fn native_mentions_match_bot_identity_and_strip_utf16_spans() {
             "\u{1f680}   question?",
         ),
         (
-            "\u{fffc} !Rhino ping",
+            "\u{fffc} !Bot ping",
             serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}]),
             "ping",
         ),
@@ -408,7 +408,7 @@ fn native_mentions_match_bot_identity_and_strip_utf16_spans() {
         assert!(activation.prepare(&mut incoming));
         assert_eq!(incoming.text, expected);
     }
-    let no_account = super::GroupActivation::new("rhino", None).unwrap();
+    let no_account = super::GroupActivation::new("bot", None).unwrap();
     let mut incoming = parse_signal_notification(&group_notification(
         "\u{fffc} ping",
         serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}]),
@@ -443,7 +443,7 @@ fn other_mentions_and_malformed_spans_do_not_activate() {
 #[test]
 fn direct_messages_do_not_require_or_strip_group_activation() {
     let activation = group_activation();
-    for text in ["ping", "/help", "What is SF 91?", "!rhino ping"] {
+    for text in ["ping", "/help", "What is SF 91?", "!bot ping"] {
         let raw = serde_json::json!({"method": "receive", "params": {"envelope": {
             "sourceNumber": "+15550000001", "dataMessage": {"message": text}
         }}})
@@ -456,10 +456,10 @@ fn direct_messages_do_not_require_or_strip_group_activation() {
 
 #[test]
 fn activation_config_rejects_invalid_name() {
-    for name in ["", "!rhino", "two words", "rhino.bot"] {
+    for name in ["", "!bot", "two words", "bot.bot"] {
         assert!(super::GroupActivation::new(name, None).is_err());
     }
-    assert!(super::GroupActivation::new("Rhino_2-test", Some(BOT_NUMBER.to_string())).is_ok());
+    assert!(super::GroupActivation::new("Bot_2-test", Some(BOT_NUMBER.to_string())).is_ok());
 }
 
 #[test]
@@ -473,7 +473,7 @@ fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
     daemon.set_read_timeout(timeout).unwrap();
     let daemon_thread = std::thread::spawn(move || {
         let mut reader = BufReader::new(daemon);
-        for text in ["ping", "!rhino ping"] {
+        for text in ["ping", "!bot ping"] {
             writeln!(
                 reader.get_mut(),
                 "{}",

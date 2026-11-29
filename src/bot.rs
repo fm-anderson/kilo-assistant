@@ -24,23 +24,43 @@ pub struct OutgoingMessage {
     pub text: String,
 }
 
+#[cfg(test)]
 pub fn handle_message(message: &IncomingMessage) -> OutgoingMessage {
     handle_message_with_answer(message, |_| {
         Ok("Document questions are not supported yet.".to_string())
     })
 }
 
+#[cfg(test)]
 pub fn handle_message_with_answer(
     message: &IncomingMessage,
     answer: impl FnOnce(&str) -> io::Result<String>,
 ) -> OutgoingMessage {
+    handle_profile_message_with_answer(message, &crate::profile::Profile::default(), answer)
+}
+
+pub(crate) fn handle_profile_message(
+    message: &IncomingMessage,
+    profile: &crate::profile::Profile,
+) -> OutgoingMessage {
+    handle_profile_message_with_answer(message, profile, |_| {
+        Ok("Document questions are not supported yet.".to_string())
+    })
+}
+
+pub(crate) fn handle_profile_message_with_answer(
+    message: &IncomingMessage,
+    profile: &crate::profile::Profile,
+    answer: impl FnOnce(&str) -> io::Result<String>,
+) -> OutgoingMessage {
     let question = message.text.trim();
 
-    let text = match question.to_lowercase().as_str() {
-        "ping" => "pong".to_string(),
-        "/help" => "Available commands: /help, ping".to_string(),
-        "" => "Please send a question or use /help.".to_string(),
-        _ => match answer(question) {
+    let text = match profile.route(question, message.group_id.is_some()) {
+        Some(response) => response,
+        None if question.split_whitespace().count() < 3 => {
+            "Please enter a complete question or type /help for available commands.".to_string()
+        }
+        None => match answer(question) {
             Ok(response) if !response.trim().is_empty() => response,
             Ok(_) => {
                 eprintln!("Document answering returned an empty response.");
@@ -89,6 +109,52 @@ mod tests {
                 Destination::Direct("test-user".to_string())
             );
         }
+    }
+
+    #[test]
+    fn short_unmatched_messages_skip_answering() {
+        for group_id in [None, Some("group-abc".to_string())] {
+            for text in ["Inspection", "Vehicle maintenance", "  SF\t91?  "] {
+                let incoming = IncomingMessage {
+                    sender: "test-user".to_string(),
+                    text: text.to_string(),
+                    group_id: group_id.clone(),
+                    mentions: Vec::new(),
+                };
+
+                let reply = handle_message_with_answer(&incoming, |_| {
+                    panic!("Short unmatched messages must not call the model");
+                });
+
+                assert_eq!(
+                    reply.text,
+                    "Please enter a complete question or type /help for available commands."
+                );
+                assert_eq!(
+                    reply.destination,
+                    match &group_id {
+                        Some(id) => Destination::Group(id.clone()),
+                        None => Destination::Direct("test-user".to_string()),
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn three_word_questions_reach_answering() {
+        let incoming = IncomingMessage {
+            sender: "test-user".to_string(),
+            text: "  What is OLVIMS?  ".to_string(),
+            group_id: None,
+            mentions: Vec::new(),
+        };
+
+        let reply = handle_message_with_answer(&incoming, |question| {
+            assert_eq!(question, "What is OLVIMS?");
+            Ok("Answer from supplied sources.".to_string())
+        });
+        assert_eq!(reply.text, "Answer from supplied sources.");
     }
 
     #[test]

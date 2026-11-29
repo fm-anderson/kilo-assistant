@@ -1,0 +1,12 @@
+[
+  {
+    "command": "contacts",
+    "description": "Example shop contact instructions",
+    "aliases": [
+      "contact information"
+    ],
+    "kind": "quick_reference",
+    "scope": "direct",
+    "response_file": "responses/contacts.txt"
+  }
+]

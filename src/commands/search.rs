@@ -1,4 +1,4 @@
-use super::{load_answering_instructions, load_language_model, load_rag_config};
+use super::{load_answering_instructions, load_language_model, load_profile, load_rag_config};
 use crate::{answering, knowledge};
 use std::path::Path;
 use std::time::Instant;
@@ -127,7 +127,8 @@ pub(crate) fn ask(args: &[String]) {
         std::process::exit(1);
     }
 
-    let instructions = load_answering_instructions();
+    let profile = load_profile();
+    let instructions = load_answering_instructions(&profile);
 
     let index = match knowledge::SqliteIndex::open(Path::new(&args[1])) {
         Ok(index) => index,

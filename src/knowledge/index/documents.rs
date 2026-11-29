@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn replacing_document_removes_its_old_fts_and_summaries_but_keeps_other_document() {
         let path = std::env::temp_dir().join(format!(
-            "rhino-doc-replace-{}-{}.db",
+            "bot-doc-replace-{}-{}.db",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

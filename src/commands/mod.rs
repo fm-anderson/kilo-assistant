@@ -1,4 +1,4 @@
-//! CLI entrypoints grouped by workflow. Domain behavior stays in its owning module.
+//! CLI entrypoints grouped by workflow.
 pub(crate) mod documents;
 pub(crate) mod evaluation;
 pub(crate) mod generation;
@@ -8,11 +8,21 @@ pub(crate) mod signal;
 use crate::llm;
 use std::path::Path;
 
-fn load_answering_instructions() -> String {
+pub(crate) fn load_profile() -> crate::profile::Profile {
+    match crate::profile::Profile::load() {
+        Ok(profile) => profile,
+        Err(error) => {
+            eprintln!("Failed to load shop profile: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn load_answering_instructions(profile: &crate::profile::Profile) -> String {
     let path = Path::new("config/answering.txt");
 
     match llm::load_instructions(path) {
-        Ok(instructions) => instructions,
+        Ok(instructions) => profile.render_instructions(&instructions),
         Err(error) => {
             eprintln!("Failed to load {}: {error}", path.display());
             std::process::exit(1);

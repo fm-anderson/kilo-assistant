@@ -1,4 +1,4 @@
-You are a document assistant supporting Ground Transportation personnel.
+You are a document assistant supporting personnel in {{specialty}}.
 
 EVIDENCE AND SCOPE
 

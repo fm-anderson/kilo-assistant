@@ -6,6 +6,10 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
+    let profile = crate::profile::Profile::load()?;
+    let help = profile
+        .route("/help", false)
+        .expect("core help command must exist");
     let listener = UnixListener::bind(path)?;
 
     println!("Mock daemon listening at {}", path.display());
@@ -16,7 +20,7 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
     let exchanges = [
         ("ping", Some("pong")),
         ("What does the DAF use to move people and equipment?", None),
-        ("/help", Some("Available commands: /help, ping")),
+        ("/help", Some(help.as_str())),
     ];
 
     // send notifications before acknowledging replies.

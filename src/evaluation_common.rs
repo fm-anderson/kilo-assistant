@@ -133,8 +133,7 @@ mod tests {
 
     #[test]
     fn both_evaluators_reject_empty_suites() {
-        let path =
-            std::env::temp_dir().join(format!("rhino-eval-empty-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("bot-eval-empty-{}.json", std::process::id()));
         std::fs::write(&path, r#"{"cases":[]}"#).unwrap();
         let failure = load_suite(&path).err().unwrap();
         std::fs::remove_file(path).unwrap();

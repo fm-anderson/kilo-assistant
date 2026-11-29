@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "Example Shop Assistant",
+  "specialty": "Example Maintenance Shop",
+  "features": {
+    "quick_references": true,
+    "conversational_responses": false
+  }
+}

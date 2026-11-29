@@ -10,7 +10,7 @@ impl GroupActivation {
     pub(crate) fn load() -> io::Result<Self> {
         let values = crate::llm::read_dotenv()?;
         let name =
-            crate::llm::setting(&values, "SIGNAL_BOT_NAME")?.unwrap_or_else(|| "rhino".to_string());
+            crate::llm::setting(&values, "SIGNAL_BOT_NAME")?.unwrap_or_else(|| "bot".to_string());
         let account = crate::llm::setting(&values, "SIGNAL_ACCOUNT")?;
         Self::new(&name, account)
     }

@@ -10,6 +10,7 @@ mod ingestion;
 mod knowledge;
 mod llm;
 mod navigation;
+mod profile;
 mod signal;
 mod smart_rag;
 
@@ -60,7 +61,8 @@ fn main() {
                 mentions: Vec::new(),
             };
 
-            let outgoing = bot::handle_message(&incoming);
+            let profile = commands::load_profile();
+            let outgoing = bot::handle_profile_message(&incoming, &profile);
 
             println!("Destination: {:?}", outgoing.destination);
             println!("Reply: {}", outgoing.text);

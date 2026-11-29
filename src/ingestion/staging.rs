@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn legacy_manifest_allows_new_pdf_without_reindexing_old_one() {
         let root = std::env::temp_dir().join(format!(
-            "rhino-legacy-migration-{}-{:?}",
+            "bot-legacy-migration-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn obsolete_stage_is_removed_only_with_a_healthy_active_database() {
         let root = std::env::temp_dir().join(format!(
-            "rhino-stale-stage-{}-{:?}",
+            "bot-stale-stage-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

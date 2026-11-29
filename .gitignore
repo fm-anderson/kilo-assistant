@@ -2,6 +2,10 @@
 /manuals
 /local
 /knowledge.db*
+/profiles/*
+!/profiles/README.md
+!/profiles/example/
+!/profiles/example/**
 
 .DS_Store
 .env

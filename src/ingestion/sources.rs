@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn sha256_detects_content_changes() {
-        let path = std::env::temp_dir().join(format!("rhino-hash-test-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("bot-hash-test-{}", std::process::id()));
         fs::write(&path, b"abc").unwrap();
         assert_eq!(
             digest(&path).unwrap(),

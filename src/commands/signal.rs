@@ -1,4 +1,4 @@
-use super::{load_answering_instructions, load_language_model, load_rag_config};
+use super::{load_answering_instructions, load_language_model, load_profile, load_rag_config};
 use crate::{answering, bot, knowledge, signal};
 use std::path::Path;
 use std::time::Instant;
@@ -21,7 +21,9 @@ pub(crate) fn socket_client(args: &[String]) {
         std::process::exit(1);
     }
 
-    let instructions = load_answering_instructions();
+    let profile = load_profile();
+    profile.log();
+    let instructions = load_answering_instructions(&profile);
 
     let index = match knowledge::SqliteIndex::open(Path::new(&args[2])) {
         Ok(index) => index,
@@ -35,7 +37,7 @@ pub(crate) fn socket_client(args: &[String]) {
     let rag_config = load_rag_config();
 
     let result = signal::run_socket_client(Path::new(&args[1]), |incoming| {
-        bot::handle_message_with_answer(incoming, |question| {
+        bot::handle_profile_message_with_answer(incoming, &profile, |question| {
             let started = Instant::now();
             let result =
                 match answering::answer(&index, &model, question, &instructions, rag_config) {
@@ -78,7 +80,8 @@ pub(crate) fn signal_json(args: &[String]) {
                 println!("Group message ignored");
                 return;
             }
-            let outgoing = bot::handle_message(&incoming);
+            let profile = load_profile();
+            let outgoing = bot::handle_profile_message(&incoming, &profile);
 
             println!("Destination: {:?}", outgoing.destination);
             println!("Reply: {}", outgoing.text);
