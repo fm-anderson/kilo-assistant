@@ -219,6 +219,9 @@ fn duplicate_and_reserved_aliases_fail_at_startup() {
         "menu",
         "commands",
         "start",
+        "auth",
+        "auth list",
+        "auth-add",
     ] {
         f.write(
             "commands.json",

@@ -198,6 +198,11 @@ fn validates_send_acknowledgments() {
     assert_eq!(error.kind(), io::ErrorKind::Other);
     assert!(error.to_string().contains("Send failed"));
 
+    let failed_recipient =
+        r#"{"jsonrpc":"2.0","id":1,"result":{"results":[{"type":"IDENTITY_FAILURE"}]}}"#;
+    let mut reader = io::Cursor::new(format!("{failed_recipient}\n"));
+    assert!(read_send_ack(&mut reader, 1, &mut pending).is_err());
+
     let notification = serde_json::json!({
         "method": "receive",
         "params": {
@@ -271,10 +276,11 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
 
     let activation = super::GroupActivation::new("bot", None).unwrap();
     let mut handled = Vec::new();
-    let mut handler = |message: &crate::bot::IncomingMessage| {
-        handled.push(message.text.clone());
-        handle_message(message)
-    };
+    let mut handler =
+        |message: &crate::bot::IncomingMessage, _: &mut super::socket::Session, _: bool| {
+            handled.push(message.text.clone());
+            Ok(handle_message(message))
+        };
 
     for (question, expected_reply, acknowledge) in [
         ("ping", "pong", false),
@@ -536,9 +542,9 @@ fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
         .unwrap();
     });
     let mut handled = Vec::new();
-    let result = run_connection(bot, None, &group_activation(), &mut |incoming| {
+    let result = run_connection(bot, None, &group_activation(), &mut |incoming, _, _| {
         handled.push(incoming.text.clone());
-        handle_message(incoming)
+        Ok(handle_message(incoming))
     });
     daemon_thread.join().unwrap();
     result.unwrap();
@@ -582,4 +588,105 @@ fn whoami_preserves_both_sender_fields_and_handles_missing_values() {
             Destination::Direct(phone.or(uuid).unwrap().to_string())
         );
     }
+}
+
+#[test]
+fn lookup_requires_registered_matching_phone_and_valid_uuid() {
+    use super::socket::resolved_uuid;
+    let phone = "+15550000001";
+    let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let result = serde_json::json!([{"recipient": phone, "number": phone, "uuid": uuid, "isRegistered": true}]);
+    assert_eq!(resolved_uuid(&result, phone).as_deref(), Some(uuid));
+    for (field, value) in [
+        ("number", serde_json::json!("+15550000002")),
+        ("recipient", serde_json::json!("+15550000002")),
+        ("isRegistered", serde_json::json!(false)),
+        ("uuid", serde_json::json!("invalid")),
+        (
+            "uuid",
+            serde_json::json!("00000000-0000-0000-0000-000000000000"),
+        ),
+    ] {
+        let mut bad = result.clone();
+        bad[0][field] = value;
+        assert!(resolved_uuid(&bad, phone).is_none());
+    }
+    assert!(resolved_uuid(&serde_json::json!([]), phone).is_none());
+    assert!(
+        resolved_uuid(
+            &serde_json::json!([result[0].clone(), result[0].clone()]),
+            phone
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn lookup_and_welcome_share_reader_and_preserve_queued_messages() {
+    use super::socket::run_connection;
+    use crate::security::AuthorizationTransport;
+    use std::time::Duration;
+    let phone = "+15550000001";
+    let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    daemon
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let thread = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        let notify = |text: &str| serde_json::json!({"method":"receive", "params":{"envelope":{"sourceNumber":phone,"dataMessage":{"message":text}}}});
+        writeln!(reader.get_mut(), "{}", notify("ping")).unwrap();
+        for id in 1..=4 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["id"], id);
+            assert_eq!(request["params"]["account"], "+15550000099");
+            let response = match id {
+                1 => {
+                    assert_eq!(request["method"], "getUserStatus");
+                    assert_eq!(request["params"]["recipient"], serde_json::json!([phone]));
+                    writeln!(reader.get_mut(), "{}", notify("/help")).unwrap();
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":[{"recipient":phone,"number":phone,"uuid":uuid,"isRegistered":true}]})
+                }
+                2 => {
+                    assert_eq!(request["method"], "send");
+                    assert_eq!(request["params"]["recipient"], serde_json::json!([uuid]));
+                    assert_eq!(request["params"]["message"], "Welcome");
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Rejected"}})
+                }
+                _ => {
+                    assert_eq!(request["method"], "send");
+                    assert_eq!(request["params"]["recipient"], serde_json::json!([phone]));
+                    assert_eq!(
+                        request["params"]["message"],
+                        if id == 3 {
+                            "pong"
+                        } else {
+                            EXPECTED_DIRECT_HELP
+                        }
+                    );
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}})
+                }
+            };
+            writeln!(reader.get_mut(), "{response}").unwrap();
+        }
+    });
+    let mut handled = Vec::new();
+    let result = run_connection(
+        bot,
+        Some("+15550000099"),
+        &group_activation(),
+        &mut |incoming, session, first| {
+            handled.push(incoming.text.clone());
+            if first {
+                assert_eq!(session.resolve_phone(phone)?.as_deref(), Some(uuid));
+                assert!(session.welcome(uuid, "Welcome").is_err());
+            }
+            Ok(handle_message(incoming))
+        },
+    );
+    thread.join().unwrap();
+    result.unwrap();
+    assert_eq!(handled, ["ping", "/help"]);
 }

@@ -41,25 +41,38 @@ pub(crate) fn socket_client(args: &[String]) {
         rag: rag_config,
     };
 
-    let result = signal::run_socket_client(Path::new(&args[1]), |incoming| {
-        bot::handle_profile_message_with_runtime(incoming, &profile, Some(&runtime), |question| {
-            let started = Instant::now();
-            let result =
-                match answering::answer(&index, &model, question, &instructions, rag_config) {
-                    Ok(answer) => Ok(answer.text),
-                    Err(error) => {
-                        eprintln!("Document answering failed: {error}");
-                        Ok(error.user_message().to_string())
-                    }
-                };
+    let mut security = match crate::security::Security::load(Path::new(&args[2])) {
+        Ok(security) => security,
+        Err(error) => {
+            eprintln!("Security configuration failed: {error}");
+            std::process::exit(1);
+        }
+    };
 
-            eprintln!(
-                "Retrieval and answer stage: {:.2}s",
-                started.elapsed().as_secs_f64()
-            );
+    let result = signal::run_socket_client(Path::new(&args[1]), |incoming, session, first| {
+        if first {
+            security.resolve_admins(session)?;
+        }
+        Ok(
+            security.handle(incoming, &profile, Some(&runtime), session, |question| {
+                let started = Instant::now();
+                let result =
+                    match answering::answer(&index, &model, question, &instructions, rag_config) {
+                        Ok(answer) => Ok(answer.text),
+                        Err(error) => {
+                            eprintln!("Document answering failed: {error}");
+                            Ok(error.user_message().to_string())
+                        }
+                    };
 
-            result
-        })
+                eprintln!(
+                    "Retrieval and answer stage: {:.2}s",
+                    started.elapsed().as_secs_f64()
+                );
+
+                result
+            }),
+        )
     });
 
     if let Err(error) = result {

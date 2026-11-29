@@ -18,9 +18,9 @@ SIGNAL_BOT_NAME=bot
 ```
 
 - `BOT_PROFILE`: Active profile directory. If omitted, the bot uses its generic identity and built-in commands.
-- `SIGNAL_BOT_NAME`: Group activation prefix (default: `bot`, used as `!bot`).
+- `SIGNAL_BOT_NAME`: Group activation prefix (default: `bot`).
 
-These settings apply to development and production. Restart the bot after configuration changes.
+Restart the bot after changing its configuration or profile.
 
 ## Profile Structure
 
@@ -46,16 +46,11 @@ profiles/my-shop/
 }
 ```
 
-| Field | Description |
-| --- | --- |
-| `version` | Schema version (currently `1`). |
-| `name` | Bot display name. |
-| `specialty` | Shop specialty used in help and answering instructions. |
-| `features` | Optional feature switches; both default to `false`. |
+Set the bot's name and specialty, and enable the desired features. Both features default to `false` when omitted.
 
 ### commands.json
 
-Required when either feature is enabled. Contains an array of command definitions:
+Required when either feature is enabled.
 
 ```json
 [
@@ -73,118 +68,125 @@ Required when either feature is enabled. Contains an array of command definition
 
 | Field | Description |
 | --- | --- |
-| `command` | Required lowercase command name, without `/`. |
-| `description` | Required command description. |
+| `command` | Lowercase command name without `/`. |
+| `description` | Command description. |
 | `aliases` | Optional alternative commands or phrases. |
-| `kind` | Required: `quick_reference` or `conversation`. |
-| `scope` | `any` (default) or `direct` (direct messages only). |
-| `enabled` | Enable or disable the command (default: `true`). |
-| `response_file` | Required UTF-8 text file, relative to the profile directory. |
+| `kind` | `quick_reference` or `conversation`. |
+| `scope` | `any` (default) or `direct`. |
+| `enabled` | Whether the command is enabled (default: `true`). |
+| `response_file` | Text file relative to the profile directory. |
 
-Command types:
+Quick references appear in `/help`. Conversational responses do not. Both the command and its corresponding feature must be enabled.
 
-- `quick_reference`: Checklists, guides, and directories. Listed in `/help` when active and applicable to the conversation.
-- `conversation`: Greetings, radio checks, and other conversational replies. Not listed in `/help`.
+Command names and aliases must be unique and cannot conflict with built-in commands.
 
-Both the command and its corresponding feature switch must be enabled.
+### Response Files
 
-### Response files
-
-Create the referenced file, such as `responses/contacts.txt`:
+Create the referenced text file, such as `responses/contacts.txt`:
 
 ```text
 Contact your designated shop representative through approved channels.
 ```
 
-Configured replies are sent directly without retrieval or LLM calls. A `direct` scope restricts conversation type, not user access; it is not authentication.
+Configured responses are sent without using the LLM. Review static responses against current authorized publications and local policy before enabling them.
+
+A `direct` scope limits a command to direct messages; it does not restrict who can use it.
 
 ## Core Commands
 
-Always available, independent of profile features. No LLM calls are required.
-
-| Command | Aliases | Description |
-| --- | --- | --- |
-| `/help` | `menu`, `commands`, `start` | List available commands. |
-| `/ping` | | Reply with `pong`. |
-| `/status` | `info` | Bot identity, version, indexed document count, and Smart RAG flags. |
-| `/manuals` | `manual`, `docs`, `documents` | List indexed publications. |
-| `/whoami` | `myid`, `id` | Your Signal UUID and phone number, when available. Direct only. |
-| `/version` | | Cargo package name and version. |
-| `/about` | | Bot identity and capabilities. |
-
-Core commands and aliases are reserved. `/status` reports local state, not external provider health. `/manuals` reads the active index, not the PDF directory. Both report unavailable information when running without an index. `/whoami` displays `Not available` for missing identity fields and is not proof of authorization. Direct-only commands are omitted from group help.
-
-## Message Handling
-
-Commands and aliases match exactly after normalization of case, whitespace, apostrophes, and punctuation. The leading slash is optional. Longer questions containing a command name do not automatically match it.
-
-In groups, messages must address the bot using a native mention or its configured prefix (`!bot`). Direct messages do not require activation.
-
-Routing order:
-
-1. Apply group activation.
-2. Match core and configured commands.
-3. Respond locally to unknown slash commands and recognized disabled commands.
-4. Reject unmatched messages with fewer than three whitespace-separated words.
-5. Send remaining questions to RAG, preserving their text after activation is removed.
-
-| Input (example profile) | Behavior |
+| Command | Description |
 | --- | --- |
-| `ping` | Local response. |
-| `contacts` | Configured response in direct messages. |
-| `/inspection` | Unknown command. |
-| `Inspection` | Request a complete question. |
-| `Vehicle maintenance` | Request a complete question. |
-| `Define vehicle inspection` | RAG. |
-| `!bot vehicle maintenance` (group) | Request a complete question. |
-| Unaddressed group message | Ignored. |
+| `/help` | List available commands. |
+| `/ping` | Check whether the bot is responding. |
+| `/status` | Display bot identity, version, indexed document count, and Smart RAG settings. |
+| `/manuals` | List indexed publications. |
+| `/whoami` | Display your Signal UUID and phone number, when available. Direct only. |
+| `/version` | Display application version. |
+| `/about` | Display bot identity and capabilities. |
 
-Short unmatched messages receive `Please enter a complete question or type /help for available commands.` without retrieval or an LLM call. Activation text does not count toward the minimum. Known commands and the explicit `--ask` CLI are unaffected; empty messages retain their existing handling.
+## Using the Bot
+
+Send commands or document questions directly to the bot. In groups, use a native mention or the configured prefix:
+
+```text
+!bot ping
+!bot What are the vehicle inspection requirements?
+```
+
+Commands are case-insensitive and the leading slash is optional. Unrecognized questions must contain at least three words.
+
+## Authorization and Rate Limits
+
+Optional `.env` settings:
+
+```dotenv
+SIGNAL_ADMIN_NUMBERS=+15550000001
+SIGNAL_QUESTION_COOLDOWN_SECS=10
+BOT_STATE_DB=bot.db
+```
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `SIGNAL_ADMIN_NUMBERS` | Unset | Comma-separated international phone numbers or Signal UUIDs. Omit to disable administration; do not leave empty. |
+| `SIGNAL_QUESTION_COOLDOWN_SECS` | `10` | Seconds between document questions per user (0–3600; 0 disables cooldown). |
+| `BOT_STATE_DB` | `bot.db` | Persistent authorization database. |
+
+### Managing Users
+
+Authorization commands are available only in direct messages.
+
+| Command | Access | Description |
+| --- | --- | --- |
+| `/auth check` | Everyone | Check your access level. |
+| `/auth` | Admin | Show management commands. |
+| `/auth list [page]` | Admin | List administrators and authorized users. |
+| `/auth add <phone or UUID> [name]` | Admin | Add or update an authorized user. |
+| `/auth remove <phone or UUID>` | Admin | Revoke authorization. |
+
+For example:
+
+```text
+/auth add +15550000002 John Doe
+/auth list
+/auth remove +15550000002
+```
+
+Phone numbers must include the country code. The bot resolves them to Signal UUIDs automatically. If resolution fails, ask the user to send `/whoami` and authorize their UUID instead.
+
+New authorized users receive a welcome message. Updating an existing user does not send another welcome. Authorization remains active if the welcome message fails.
+
+Administrators are configured in `.env`, not through authorization commands. Explicit administrator UUIDs are preferable for long-term use because phone numbers can be reassigned.
+
+All existing commands and document questions remain public, subject to conversation restrictions. Authorization provides the foundation for future restricted features.
+
+### Question Cooldown
+
+The cooldown applies across direct and group conversations and begins after an answer attempt finishes. Administrators and local commands are exempt. Rejected questions do not extend the cooldown. Document questions are limited to 8 KiB.
 
 ## Knowledge Base
 
-The shared `config/answering.txt` uses the active profile's specialty in Signal and CLI answering. Profiles do not automatically select or isolate knowledge databases.
-
-Pass the correct index explicitly:
+Select the correct knowledge index when starting the bot:
 
 ```bash
 cargo run -- --socket-client /path/to/signal.sock /path/to/knowledge.db
+```
+
+To ask a question from the terminal:
+
+```bash
 cargo run -- --ask /path/to/knowledge.db "Your document question"
 ```
 
-Keep profiles, indexes, and authorized documents aligned. `terminology.json` and `concepts.json` remain with the manuals used for ingestion. Changes to profile identity or commands do not require an index rebuild.
+Profiles do not automatically select a knowledge database. Use the appropriate index for your shop. Keep `terminology.json` and `concepts.json` with the manuals used for ingestion.
 
-Only submit documents and questions authorized for the configured LLM provider.
+Profile changes do not require rebuilding the index.
 
-## Validation and Security
+## Security and Backups
 
-Invalid configuration prevents startup:
+- Only use documents and questions authorized for the configured LLM provider.
+- Keep `.env`, private profiles, knowledge indexes, and authorization databases out of version control.
+- Keep `bot.db` private and back it up before upgrades. Use a separate state database for each deployment.
+- Do not store credentials, personal information, or restricted operational data in profile responses.
+- Use a trusted, single-account Signal daemon. Daemon logs may contain message contents and personal identifiers.
 
-- Unsupported schema versions, unknown keys, and conflicting normalized commands or aliases (including core aliases) are rejected.
-- Required active files must exist and be nonempty. Disabled commands do not load response files.
-- Response paths and resolved symlink targets must stay within the profile directory.
-
-Validate operational checklists, forms, radio codes, and other static responses against current authorized publications and local policy. Include publication and page references where appropriate. Static replies do not receive automatic citation validation; keep unapproved commands disabled.
-
-Never store credentials, personal information, or restricted operational data in profile responses. The tracked example contains fictional generic content.
-
-## Version Control
-
-The root `.gitignore` allows this README and `profiles/example/` to be tracked. Other shop profiles are ignored by default.
-
-```bash
-# Verify custom profile is ignored
-git check-ignore profiles/my-shop/profile.json
-
-# Remove an already tracked private profile without deleting local files
-git rm -r --cached --ignore-unmatch profiles/my-shop
-
-# Verify tracked profiles before committing
-git ls-files profiles/
-```
-
-Ignoring or untracking files does not remove them from Git history. Never commit credentials or restricted information.
-
-## Current Scope
-
-Profiles currently support single text replies, quick references, conversational responses, dynamic help, conversation scope, and core commands. Facts, interactive menus, attachments, message feedback, authorization, and location/route directories are not yet implemented.
+Custom profiles are ignored by Git by default. Only the example profile and this README are tracked. Verify custom database paths are ignored as well.

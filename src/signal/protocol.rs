@@ -127,11 +127,11 @@ pub(super) fn write_signal_reply(
     writeln!(writer, "{request}")
 }
 
-pub(super) fn read_send_ack(
+pub(super) fn read_rpc_response(
     reader: &mut impl BufRead,
     expected_id: u64,
     pending: &mut VecDeque<IncomingMessage>,
-) -> io::Result<()> {
+) -> io::Result<serde_json::Value> {
     loop {
         let mut line = String::new();
 
@@ -156,6 +156,9 @@ pub(super) fn read_send_ack(
                     io::Error::new(io::ErrorKind::InvalidData, "Invalid Signal data message")
                 })?;
 
+                if pending.len() >= 4096 {
+                    return Err(io::Error::other("Signal pending message limit reached"));
+                }
                 pending.push_back(message);
             }
 
@@ -169,19 +172,40 @@ pub(super) fn read_send_ack(
             ));
         }
 
-        if let Some(error) = response.get("error") {
-            return Err(io::Error::other(format!(
-                "Signal daemon rejected send: {error}"
-            )));
-        }
-
-        if response.get("result").is_none() {
+        if response.get("result").is_some() == response.get("error").is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Missing JSON-RPC result",
+                "Invalid JSON-RPC result",
             ));
         }
-
-        return Ok(());
+        return Ok(response);
     }
+}
+
+pub(super) fn validate_send_response(response: &serde_json::Value) -> io::Result<()> {
+    if let Some(error) = response.get("error") {
+        let code = error.get("code").and_then(|value| value.as_i64());
+        return Err(io::Error::other(format!(
+            "Send failed: Signal daemon rejected request (code {code:?})"
+        )));
+    }
+    if let Some(results) = response["result"].get("results")
+        && !results
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| row["type"] == "SUCCESS"))
+    {
+        return Err(io::Error::other(
+            "Send failed: recipient result was not successful",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn read_send_ack(
+    reader: &mut impl BufRead,
+    expected_id: u64,
+    pending: &mut VecDeque<IncomingMessage>,
+) -> io::Result<()> {
+    validate_send_response(&read_rpc_response(reader, expected_id, pending)?)
 }

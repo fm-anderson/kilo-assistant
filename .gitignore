@@ -2,6 +2,7 @@
 /manuals
 /local
 /knowledge.db*
+/bot.db*
 /profiles/*
 !/profiles/README.md
 !/profiles/example/

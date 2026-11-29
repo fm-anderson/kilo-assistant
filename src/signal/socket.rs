@@ -1,8 +1,13 @@
 use super::activation::GroupActivation;
-use super::protocol::{read_send_ack, read_signal_message, write_signal_reply};
+use super::protocol::{
+    read_rpc_response, read_signal_message, validate_send_response, write_signal_reply,
+};
+use crate::bot::Destination;
 use crate::bot::{IncomingMessage, OutgoingMessage};
+use crate::security::AuthorizationTransport;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -27,9 +32,9 @@ pub(super) fn retryable_connect_error(error: &io::Error) -> bool {
     )
 }
 
-pub fn run_socket_client(
+pub(crate) fn run_socket_client(
     path: &Path,
-    mut handle: impl FnMut(&IncomingMessage) -> OutgoingMessage,
+    mut handle: impl FnMut(&IncomingMessage, &mut Session, bool) -> io::Result<OutgoingMessage>,
 ) -> io::Result<()> {
     // A daemon launched with -a already has an active account. Multi-account
     // daemons need SIGNAL_ACCOUNT to select which registered account sends.
@@ -75,57 +80,138 @@ pub(super) fn run_connection(
     socket: UnixStream,
     account: Option<&str>,
     activation: &GroupActivation,
-    handle: &mut impl FnMut(&IncomingMessage) -> OutgoingMessage,
+    handle: &mut impl FnMut(&IncomingMessage, &mut Session, bool) -> io::Result<OutgoingMessage>,
 ) -> io::Result<()> {
-    let mut reader = BufReader::new(socket);
-
-    let mut next_request_id: u64 = 1;
-    let mut pending = VecDeque::new();
-
+    let mut session = Session {
+        reader: BufReader::new(socket),
+        account: account.map(str::to_owned),
+        next_id: 1,
+        pending: VecDeque::new(),
+        broken: false,
+    };
+    let mut first = true;
     loop {
-        let mut incoming = if let Some(message) = pending.pop_front() {
+        let mut incoming = if let Some(message) = session.pending.pop_front() {
             message
         } else {
-            let Some(message) = read_signal_message(&mut reader)? else {
+            let Some(message) = read_signal_message(&mut session.reader)? else {
                 break;
             };
-
             message
         };
-
         if !activation.prepare(&mut incoming) {
             continue;
         }
-
-        let outgoing = handle(&incoming);
-
-        println!("Destination: {:?}", outgoing.destination);
-        println!("Reply: {}", outgoing.text);
-
-        write_signal_reply(reader.get_mut(), account, &outgoing, next_request_id).map_err(
-            |error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("Send failed; reply will not be retried: {error}"),
-                )
-            },
-        )?;
-        if let Err(error) = read_send_ack(&mut reader, next_request_id, &mut pending) {
-            if !pending.is_empty() {
-                eprintln!(
-                    "Discarding {} queued messages from ended session",
-                    pending.len()
-                );
-            }
-            return Err(io::Error::new(
+        let outgoing = handle(&incoming, &mut session, first)?;
+        first = false;
+        println!("Processed Signal message");
+        session.send(&outgoing).map_err(|error| {
+            io::Error::new(
                 error.kind(),
                 format!("Send not acknowledged; reply will not be retried: {error}"),
+            )
+        })?;
+        println!("Signal daemon acknowledged send");
+        if session.broken {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// One reader and request sequence for every operation on this connection.
+pub(crate) struct Session {
+    reader: BufReader<UnixStream>,
+    account: Option<String>,
+    next_id: u64,
+    pending: VecDeque<IncomingMessage>,
+    broken: bool,
+}
+
+impl Session {
+    fn exchange(
+        &mut self,
+        write: impl FnOnce(&mut UnixStream, Option<&str>, u64) -> io::Result<()>,
+    ) -> io::Result<Value> {
+        if self.broken {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Signal session is unavailable",
             ));
         }
-
-        println!("Signal daemon acknowledged send");
-        next_request_id += 1;
+        let id = self.next_id;
+        self.next_id += 1;
+        let result = (|| {
+            let old_read = self.reader.get_ref().read_timeout()?;
+            let old_write = self.reader.get_ref().write_timeout()?;
+            let timeout = Some(Duration::from_secs(15));
+            self.reader.get_ref().set_read_timeout(timeout)?;
+            self.reader.get_ref().set_write_timeout(timeout)?;
+            write(self.reader.get_mut(), self.account.as_deref(), id)?;
+            let response = read_rpc_response(&mut self.reader, id, &mut self.pending)?;
+            // A peer can close immediately after sending a complete response.
+            // Failure to restore socket options must not invalidate that response.
+            let read_restored = self.reader.get_ref().set_read_timeout(old_read);
+            let write_restored = self.reader.get_ref().set_write_timeout(old_write);
+            if read_restored.is_err() || write_restored.is_err() {
+                self.broken = true;
+                eprintln!(
+                    "Signal socket options could not be restored; reconnecting after response"
+                );
+            }
+            Ok(response)
+        })();
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
     }
 
-    Ok(())
+    fn send(&mut self, outgoing: &OutgoingMessage) -> io::Result<()> {
+        let response =
+            self.exchange(|writer, account, id| write_signal_reply(writer, account, outgoing, id))?;
+        validate_send_response(&response)
+    }
+}
+
+impl AuthorizationTransport for Session {
+    fn resolve_phone(&mut self, phone: &str) -> io::Result<Option<String>> {
+        let response = self.exchange(|writer, account, id| {
+            let mut params = json!({"recipient": [phone]});
+            if let Some(account) = account {
+                params["account"] = json!(account);
+            }
+            writeln!(
+                writer,
+                "{}",
+                json!({"jsonrpc":"2.0", "id":id, "method":"getUserStatus", "params":params})
+            )
+        })?;
+        if response.get("error").is_some() {
+            return Ok(None);
+        }
+        Ok(resolved_uuid(&response["result"], phone))
+    }
+
+    fn welcome(&mut self, uuid: &str, text: &str) -> io::Result<()> {
+        self.send(&OutgoingMessage {
+            destination: Destination::Direct(uuid.to_owned()),
+            text: text.to_owned(),
+        })
+    }
+}
+
+pub(super) fn resolved_uuid(result: &Value, phone: &str) -> Option<String> {
+    let rows = result.as_array()?;
+    if rows.len() != 1 {
+        return None;
+    }
+    let row = &rows[0];
+    if row["recipient"].as_str() != Some(phone)
+        || row["number"].as_str() != Some(phone)
+        || row["isRegistered"].as_bool() != Some(true)
+    {
+        return None;
+    }
+    crate::security::canonical_uuid(row["uuid"].as_str()?)
 }

@@ -89,6 +89,10 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn load() -> io::Result<Self> {
         let values = crate::llm::read_dotenv()?;
         match crate::llm::setting(&values, "BOT_PROFILE")? {
@@ -139,7 +143,11 @@ impl Profile {
             let mut keys = std::collections::HashSet::new();
             for alias in std::iter::once(&definition.command).chain(&definition.aliases) {
                 let key = normalize(alias);
-                if key.is_empty() || CoreCommand::find(&key).is_some() {
+                if key.is_empty()
+                    || CoreCommand::find(&key).is_some()
+                    || key == "auth"
+                    || key.starts_with("auth ")
+                {
                     return Err(invalid(&format!(
                         "Invalid or reserved command alias: {alias}"
                     )));
@@ -187,6 +195,10 @@ impl Profile {
                 .filter(|command| command.active)
                 .count()
         );
+    }
+
+    pub(crate) fn is_help(&self, text: &str) -> bool {
+        matches!(CoreCommand::find(&normalize(text)), Some(CoreCommand::Help))
     }
 
     fn help(&self, group: bool) -> String {

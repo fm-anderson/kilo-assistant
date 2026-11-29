@@ -9,4 +9,4 @@ mod tests;
 pub(crate) use activation::GroupActivation;
 pub use mock_daemon::run_mock_daemon;
 pub use protocol::parse_signal_notification;
-pub use socket::run_socket_client;
+pub(crate) use socket::run_socket_client;

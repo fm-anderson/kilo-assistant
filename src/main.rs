@@ -11,6 +11,7 @@ mod knowledge;
 mod llm;
 mod navigation;
 mod profile;
+mod security;
 mod signal;
 mod smart_rag;
 
