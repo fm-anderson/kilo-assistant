@@ -22,6 +22,7 @@ const PHONE: &str = "+15550000001";
 fn message(text: &str, uuid: Option<&str>, phone: Option<&str>, group: bool) -> IncomingMessage {
     IncomingMessage {
         sender: uuid.or(phone).unwrap_or("unverified-sender").into(),
+        timestamp: None,
         sender_uuid: uuid.map(str::to_owned),
         sender_phone: phone.map(str::to_owned),
         text: text.into(),
@@ -432,7 +433,8 @@ fn cooldown_is_shared_across_conversations_and_skips_local_commands() {
     let mut security = security(Some(ADMIN), 10);
     let profile = Profile::default();
     let question = "What is SF 91?";
-    let never: fn(&str) -> io::Result<String> = |_| panic!("must not invoke answering");
+    let never: fn(&str, &mut MockTransport) -> io::Result<String> =
+        |_, _| panic!("must not invoke answering");
     let local = security.handle(
         &message("ping", Some(USER), None, false),
         &profile,
@@ -454,7 +456,7 @@ fn cooldown_is_shared_across_conversations_and_skips_local_commands() {
         &profile,
         None,
         &mut MockTransport::default(),
-        |_| Ok("answer".into()),
+        |_, _| Ok("answer".into()),
     );
     assert_eq!(first.text, "answer");
     let blocked = security.handle(
@@ -496,7 +498,7 @@ fn cooldown_is_shared_across_conversations_and_skips_local_commands() {
         &profile,
         None,
         &mut MockTransport::default(),
-        |_| Ok("other answer".into()),
+        |_, _| Ok("other answer".into()),
     );
     assert_eq!(other.text, "other answer");
     for _ in 0..2 {
@@ -507,7 +509,7 @@ fn cooldown_is_shared_across_conversations_and_skips_local_commands() {
                     &profile,
                     None,
                     &mut MockTransport::default(),
-                    |_| Ok("admin answer".into())
+                    |_, _| Ok("admin answer".into())
                 )
                 .text,
             "admin answer"
@@ -522,7 +524,8 @@ fn cooldown_counts_failed_attempts_and_handles_disabled_mode() {
     let profile = Profile::default();
     let user = message("What is SF 91?", Some(USER), None, false);
     let missing = message("What is SF 91?", None, None, false);
-    let never: fn(&str) -> io::Result<String> = |_| panic!("must not invoke answering");
+    let never: fn(&str, &mut MockTransport) -> io::Result<String> =
+        |_, _| panic!("must not invoke answering");
     assert!(
         security
             .handle(
@@ -548,9 +551,13 @@ fn cooldown_counts_failed_attempts_and_handles_disabled_mode() {
             .contains("too long")
     );
     assert!(security.cooldown.recent.is_empty());
-    security.handle(&user, &profile, None, &mut MockTransport::default(), |_| {
-        Err(io::Error::other("test failure"))
-    });
+    security.handle(
+        &user,
+        &profile,
+        None,
+        &mut MockTransport::default(),
+        |_, _| Err(io::Error::other("test failure")),
+    );
     assert!(
         security
             .handle(&user, &profile, None, &mut MockTransport::default(), never)
@@ -565,7 +572,7 @@ fn cooldown_counts_failed_attempts_and_handles_disabled_mode() {
                 &profile,
                 None,
                 &mut MockTransport::default(),
-                |_| Ok("answer".into())
+                |_, _| Ok("answer".into())
             )
             .text,
         "answer"

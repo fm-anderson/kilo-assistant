@@ -690,3 +690,267 @@ fn lookup_and_welcome_share_reader_and_preserve_queued_messages() {
     result.unwrap();
     assert_eq!(handled, ["ping", "/help"]);
 }
+
+#[test]
+fn feedback_targets_original_message_in_direct_and_group_conversations() {
+    use super::feedback::reaction_params;
+    use serde_json::json;
+    let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    for group in [None, Some("group-abc")] {
+        let mut data = json!({"message":"What is SF 91?","timestamp":12345});
+        if let Some(group) = group {
+            data["groupInfo"] = json!({"groupId":group});
+        }
+        let notification = json!({"method":"receive","params":{"envelope":{
+            "sourceUuid":uuid,"timestamp":54321,"dataMessage":data
+        }}});
+        let mut incoming = parse_signal_notification(&notification.to_string()).unwrap();
+        assert_eq!(incoming.timestamp, Some(12345));
+        let params = reaction_params(&incoming, "\u{1f50d}", false).unwrap();
+        assert_eq!(params["targetAuthor"], uuid);
+        assert_eq!(params["targetTimestamp"], 12345);
+        assert_eq!(params["emoji"], "\u{1f50d}");
+        assert_eq!(params["remove"], false);
+        if let Some(group) = group {
+            assert_eq!(params["groupId"], group);
+            assert!(params.get("recipient").is_none());
+        } else {
+            assert_eq!(params["recipient"], json!([uuid]));
+            assert!(params.get("groupId").is_none());
+        }
+        incoming.timestamp = None;
+        assert!(reaction_params(&incoming, "\u{1f50d}", false).is_none());
+    }
+}
+
+// The fake daemon rejects optional feedback when requested, but always accepts
+// the ordinary answer. Incoming notifications can arrive during any RPC.
+fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
+    use super::socket::run_connection;
+    use serde_json::{Value, json};
+    use std::time::Duration;
+    let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    daemon
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let server = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        let notify = |text: &str, timestamp: u64, group: bool| {
+            let mut data = json!({"message":text,"timestamp":timestamp});
+            if group {
+                data["groupInfo"] = json!({"groupId":"group-abc"});
+            }
+            json!({"method":"receive","params":{"envelope":{
+                "sourceUuid":uuid,"dataMessage":data
+            }}})
+        };
+        let question = if group {
+            "!bot What is SF 91?"
+        } else {
+            "What is SF 91?"
+        };
+        writeln!(reader.get_mut(), "{}", notify(question, 12345, group)).unwrap();
+        let mut methods = vec!["sendReaction", "sendTyping"];
+        if !reject_feedback {
+            methods.push("sendTyping"); // stop
+        }
+        methods.push("send");
+        if success || !reject_feedback {
+            methods.push("sendReaction"); // completed or remove searching
+        }
+        methods.push("send"); // queued ping, no feedback
+        let mut typing_started = false;
+        let mut answer_sent = false;
+        let mut reaction_started = false;
+        let total = methods.len();
+        for (i, method) in methods.into_iter().enumerate() {
+            let id = i + 1;
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["id"], id);
+            assert_eq!(request["method"], method);
+            assert_eq!(request["params"]["account"], "+15550000099");
+            let params = &request["params"];
+            if group && id != total {
+                assert_eq!(params["groupId"], "group-abc");
+                assert!(params.get("recipient").is_none());
+            } else {
+                assert_eq!(params["recipient"], json!([uuid]));
+            }
+            match method {
+                "sendReaction" => {
+                    assert_eq!(params["targetAuthor"], uuid);
+                    assert_eq!(params["targetTimestamp"], 12345);
+                    if !reaction_started {
+                        assert_eq!(params["emoji"], "\u{1f50d}");
+                        assert_eq!(params["remove"], false);
+                        reaction_started = true;
+                        writeln!(reader.get_mut(), "{}", notify("ping", 12346, false)).unwrap();
+                    } else {
+                        assert!(answer_sent);
+                        assert_eq!(
+                            params["emoji"],
+                            if success { "\u{2705}" } else { "\u{1f50d}" }
+                        );
+                        assert_eq!(params["remove"], !success);
+                    }
+                }
+                "sendTyping" => {
+                    assert_eq!(params["stop"], typing_started);
+                    typing_started = true;
+                }
+                "send" => {
+                    let expected = if answer_sent {
+                        "pong"
+                    } else if success {
+                        "Answer"
+                    } else {
+                        "Technical fallback"
+                    };
+                    assert_eq!(params["message"], expected);
+                    answer_sent = true;
+                }
+                _ => unreachable!(),
+            }
+            let response = if reject_feedback && method != "send" {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Rejected"}})
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"result":{}})
+            };
+            writeln!(reader.get_mut(), "{response}").unwrap();
+        }
+    });
+    let mut handled = Vec::new();
+    let result = run_connection(
+        bot,
+        Some("+15550000099"),
+        &group_activation(),
+        &mut |incoming, session, _| {
+            handled.push(incoming.text.clone());
+            let reply = if incoming.text == "ping" {
+                handle_message(incoming)
+            } else {
+                let text = session.with_feedback(incoming, || {
+                    (
+                        if success {
+                            "Answer"
+                        } else {
+                            "Technical fallback"
+                        },
+                        success,
+                    )
+                });
+                OutgoingMessage {
+                    destination: incoming.group_id.as_ref().map_or_else(
+                        || Destination::Direct(incoming.sender.clone()),
+                        |id| Destination::Group(id.clone()),
+                    ),
+                    text: text.into(),
+                }
+            };
+            Ok(reply)
+        },
+    );
+    server.join().unwrap();
+    result.unwrap();
+    assert_eq!(handled, ["What is SF 91?", "ping"]);
+}
+
+#[test]
+fn feedback_completes_after_ack_and_preserves_queued_messages() {
+    exercise_feedback(true, false, false);
+    exercise_feedback(true, false, true);
+}
+
+#[test]
+fn feedback_removes_search_reaction_after_technical_failure() {
+    exercise_feedback(false, false, false);
+}
+
+#[test]
+fn rejected_feedback_does_not_prevent_reply() {
+    exercise_feedback(true, true, false);
+}
+
+#[test]
+fn typing_refreshes_during_answering_and_stops_before_reply() {
+    use super::socket::run_connection;
+    use serde_json::{Value, json};
+    use std::{sync::mpsc, time::Duration};
+    let phone = "+15550000001";
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    daemon
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let (refreshed, wait_for_refresh) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        // No timestamp: typing still works, but no reaction may be sent.
+        let notification = json!({"method":"receive","params":{"envelope":{
+            "sourceNumber":phone,"dataMessage":{"message":"What is SF 91?"}
+        }}});
+        writeln!(reader.get_mut(), "{notification}").unwrap();
+        let mut started = 0;
+        let mut stopped = false;
+        let mut refreshed = Some(refreshed);
+        for id in 1_u64.. {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["id"], id);
+            assert_eq!(request["params"]["recipient"], json!([phone]));
+            let method = request["method"].as_str().unwrap();
+            match method {
+                "sendTyping" => {
+                    assert!(!stopped);
+                    if request["params"]["stop"] == true {
+                        assert!(started >= 2);
+                        stopped = true;
+                    } else {
+                        started += 1;
+                    }
+                }
+                "send" => {
+                    assert!(stopped);
+                    assert_eq!(request["params"]["message"], "Answer");
+                }
+                _ => panic!("Unexpected feedback method"),
+            }
+            writeln!(
+                reader.get_mut(),
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"result":{}})
+            )
+            .unwrap();
+            if started >= 2
+                && let Some(ready) = refreshed.take()
+            {
+                ready.send(()).unwrap();
+            }
+            if method == "send" {
+                break;
+            }
+        }
+    });
+    let result = run_connection(
+        bot,
+        None,
+        &group_activation(),
+        &mut |incoming, session, _| {
+            let text = session.with_feedback_interval(incoming, Duration::from_millis(10), || {
+                wait_for_refresh
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                ("Answer", true)
+            });
+            Ok(OutgoingMessage {
+                destination: Destination::Direct(incoming.sender.clone()),
+                text: text.into(),
+            })
+        },
+    );
+    server.join().unwrap();
+    result.unwrap();
+}

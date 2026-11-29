@@ -19,6 +19,7 @@ fn bundled(name: &str) -> Profile {
 fn incoming(text: &str, group: bool) -> IncomingMessage {
     IncomingMessage {
         sender: "test-sender".to_string(),
+        timestamp: None,
         sender_uuid: None,
         sender_phone: None,
         text: text.to_string(),
@@ -77,6 +78,7 @@ fn configured_commands_skip_model_and_preserve_destination() {
     let profile = fixture.load().unwrap();
     let message = IncomingMessage {
         sender: "sender".into(),
+        timestamp: None,
         sender_uuid: None,
         sender_phone: None,
         text: "quick check".into(),
@@ -96,6 +98,7 @@ fn document_questions_keep_original_punctuation() {
     let profile = fixture.load().unwrap();
     let message = IncomingMessage {
         sender: "sender".into(),
+        timestamp: None,
         sender_uuid: None,
         sender_phone: None,
         text: "  Can I use this equipment?  ".into(),

@@ -78,13 +78,13 @@ impl Security {
         }
     }
 
-    pub(crate) fn handle(
+    pub(crate) fn handle<T: AuthorizationTransport>(
         &mut self,
         message: &IncomingMessage,
         profile: &crate::profile::Profile,
         runtime: Option<&crate::profile::Runtime<'_>>,
-        transport: &mut impl AuthorizationTransport,
-        answer: impl FnOnce(&str) -> io::Result<String>,
+        transport: &mut T,
+        answer: impl FnOnce(&str, &mut T) -> io::Result<String>,
     ) -> OutgoingMessage {
         if let Some(text) = self.command(message, profile.name(), transport) {
             return OutgoingMessage {
@@ -100,7 +100,11 @@ impl Security {
             message,
             profile,
             runtime,
-            |question| self.cooldown.answer(message, admin, question, answer),
+            |question| {
+                self.cooldown.answer(message, admin, question, |question| {
+                    answer(question, transport)
+                })
+            },
         );
         if message.group_id.is_none() && profile.is_help(&message.text) {
             reply

@@ -14,6 +14,7 @@ pub struct Mention {
 
 pub struct IncomingMessage {
     pub sender: String,
+    pub timestamp: Option<u64>,
     pub sender_uuid: Option<String>,
     pub sender_phone: Option<String>,
     pub text: String,
@@ -109,6 +110,7 @@ mod tests {
         ] {
             let incoming = IncomingMessage {
                 sender: "test-user".to_string(),
+                timestamp: None,
                 sender_uuid: None,
                 sender_phone: None,
                 text: text.to_string(),
@@ -134,6 +136,7 @@ mod tests {
             for text in ["Inspection", "Vehicle maintenance", "  SF\t91?  "] {
                 let incoming = IncomingMessage {
                     sender: "test-user".to_string(),
+                    timestamp: None,
                     sender_uuid: None,
                     sender_phone: None,
                     text: text.to_string(),
@@ -164,6 +167,7 @@ mod tests {
     fn three_word_questions_reach_answering() {
         let incoming = IncomingMessage {
             sender: "test-user".to_string(),
+            timestamp: None,
             sender_uuid: None,
             sender_phone: None,
             text: "  What is OLVIMS?  ".to_string(),
@@ -183,6 +187,7 @@ mod tests {
         for group_id in [None, Some("group-abc".to_string())] {
             let incoming = IncomingMessage {
                 sender: "test-user".to_string(),
+                timestamp: None,
                 sender_uuid: None,
                 sender_phone: None,
                 text: "  What is SF 91?  ".to_string(),
@@ -210,6 +215,7 @@ mod tests {
     fn failed_or_empty_answers_produce_a_fallback() {
         let incoming = IncomingMessage {
             sender: "test-user".to_string(),
+            timestamp: None,
             sender_uuid: None,
             sender_phone: None,
             text: "What is SF 91?".to_string(),

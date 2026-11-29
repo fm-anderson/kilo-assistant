@@ -56,6 +56,11 @@ pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
 
     Some(IncomingMessage {
         sender,
+        timestamp: data_message
+            .get("timestamp")
+            .or_else(|| envelope.get("timestamp"))
+            .and_then(|value| value.as_u64())
+            .filter(|value| *value > 0 && *value <= i64::MAX as u64),
         sender_uuid,
         sender_phone,
         text,

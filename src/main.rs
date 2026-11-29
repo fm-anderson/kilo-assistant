@@ -57,6 +57,7 @@ fn main() {
         _ => {
             let incoming = bot::IncomingMessage {
                 sender: "test-user".to_string(),
+                timestamp: None,
                 sender_uuid: None,
                 sender_phone: None,
                 text: args.join(" "),

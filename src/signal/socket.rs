@@ -88,6 +88,7 @@ pub(super) fn run_connection(
         next_id: 1,
         pending: VecDeque::new(),
         broken: false,
+        feedback: None,
     };
     let mut first = true;
     loop {
@@ -105,7 +106,9 @@ pub(super) fn run_connection(
         let outgoing = handle(&incoming, &mut session, first)?;
         first = false;
         println!("Processed Signal message");
-        session.send(&outgoing).map_err(|error| {
+        let sent = session.send(&outgoing);
+        session.finish_feedback(&incoming, sent.is_ok());
+        sent.map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("Send not acknowledged; reply will not be retried: {error}"),
@@ -126,10 +129,11 @@ pub(crate) struct Session {
     next_id: u64,
     pending: VecDeque<IncomingMessage>,
     broken: bool,
+    pub(super) feedback: Option<super::feedback::Outcome>,
 }
 
 impl Session {
-    fn exchange(
+    pub(super) fn exchange(
         &mut self,
         write: impl FnOnce(&mut UnixStream, Option<&str>, u64) -> io::Result<()>,
     ) -> io::Result<Value> {

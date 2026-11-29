@@ -163,6 +163,10 @@ All existing commands and document questions remain public, subject to conversat
 
 The cooldown applies across direct and group conversations and begins after an answer attempt finishes. Administrators and local commands are exempt. Rejected questions do not extend the cooldown. Document questions are limited to 8 KiB.
 
+## Message Feedback
+
+Document questions show a searching reaction and typing indicator while the bot works. A check mark indicates that the reply was accepted by Signal, not that its content has been independently verified. Local commands and cooldown notices do not show progress feedback.
+
 ## Knowledge Base
 
 Select the correct knowledge index when starting the bot:

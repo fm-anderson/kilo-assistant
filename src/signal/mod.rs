@@ -1,4 +1,5 @@
 mod activation;
+mod feedback;
 mod mock_daemon;
 mod protocol;
 mod socket;

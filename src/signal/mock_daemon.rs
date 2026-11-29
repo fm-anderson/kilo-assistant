@@ -23,13 +23,14 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
         ("/help", Some(help.as_str())),
     ];
 
-    // send notifications before acknowledging replies.
-    for (text, _) in &exchanges {
+    // Send notifications before acknowledging replies.
+    for (i, (text, _)) in exchanges.iter().enumerate() {
         let notification = serde_json::json!({
             "method": "receive",
             "params": {
                 "envelope": {
                     "sourceNumber": "+15550000001",
+                    "timestamp": 123456789 + i,
                     "dataMessage": {
                         "message": text
                     }
@@ -63,6 +64,19 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
             {
                 // This mock has no real Signal accounts to resolve.
                 let response = serde_json::json!({"jsonrpc":"2.0", "id":request_id, "result":[]});
+                writeln!(reader.get_mut(), "{response}")?;
+                request_id += 1;
+                continue;
+            }
+
+            if request["jsonrpc"] == "2.0"
+                && matches!(
+                    request["method"].as_str(),
+                    Some("sendTyping" | "sendReaction")
+                )
+                && request["id"].as_u64() == Some(request_id)
+            {
+                let response = serde_json::json!({"jsonrpc":"2.0", "id":request_id, "result":{}});
                 writeln!(reader.get_mut(), "{response}")?;
                 request_id += 1;
                 continue;

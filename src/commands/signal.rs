@@ -53,26 +53,34 @@ pub(crate) fn socket_client(args: &[String]) {
         if first {
             security.resolve_admins(session)?;
         }
-        Ok(
-            security.handle(incoming, &profile, Some(&runtime), session, |question| {
-                let started = Instant::now();
-                let result =
-                    match answering::answer(&index, &model, question, &instructions, rag_config) {
-                        Ok(answer) => Ok(answer.text),
-                        Err(error) => {
-                            eprintln!("Document answering failed: {error}");
-                            Ok(error.user_message().to_string())
-                        }
-                    };
-
-                eprintln!(
-                    "Retrieval and answer stage: {:.2}s",
-                    started.elapsed().as_secs_f64()
-                );
-
-                result
-            }),
-        )
+        Ok(security.handle(
+            incoming,
+            &profile,
+            Some(&runtime),
+            session,
+            |question, session| {
+                let answer = session.with_feedback(incoming, || {
+                    let started = Instant::now();
+                    let result =
+                        answering::answer(&index, &model, question, &instructions, rag_config);
+                    eprintln!(
+                        "Retrieval and answer stage: {:.2}s",
+                        started.elapsed().as_secs_f64()
+                    );
+                    let success = result
+                        .as_ref()
+                        .is_ok_and(|answer| !answer.text.trim().is_empty());
+                    (result, success)
+                });
+                match answer {
+                    Ok(answer) => Ok(answer.text),
+                    Err(error) => {
+                        eprintln!("Document answering failed: {error}");
+                        Ok(error.user_message().to_string())
+                    }
+                }
+            },
+        ))
     });
 
     if let Err(error) = result {
