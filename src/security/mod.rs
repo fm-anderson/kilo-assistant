@@ -1,6 +1,7 @@
 //! Persistent authorization and bounded, process-local question cooldowns.
 mod authorization;
 mod cooldown;
+mod sessions;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ pub(crate) struct Security {
     admins: HashSet<String>,
     resolved_admins: HashMap<String, String>,
     cooldown: Cooldown,
+    sessions: sessions::Sessions,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -75,6 +77,7 @@ impl Security {
             admins,
             resolved_admins: HashMap::new(),
             cooldown: Cooldown::new(duration),
+            sessions: sessions::Sessions::default(),
         }
     }
 
@@ -86,7 +89,16 @@ impl Security {
         transport: &mut T,
         answer: impl FnOnce(&str, &mut T) -> io::Result<String>,
     ) -> OutgoingMessage {
-        if let Some(text) = self.command(message, profile.name(), transport) {
+        let key = sessions::Sessions::key(message);
+        let local = if let Some(text) = self.command(message, profile.name(), transport) {
+            if let Some(key) = &key {
+                self.sessions.close(key);
+            }
+            Some(text)
+        } else {
+            self.menu_reply(message, profile, key)
+        };
+        if let Some(text) = local {
             return OutgoingMessage {
                 destination: match &message.group_id {
                     Some(id) => Destination::Group(id.clone()),

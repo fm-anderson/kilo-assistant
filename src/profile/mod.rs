@@ -9,8 +9,11 @@ use std::path::{Component, Path};
 mod tests;
 
 mod core;
+mod menu;
 use self::core::CoreCommand;
 pub(crate) use self::core::Runtime;
+use menu::Access;
+pub(crate) use menu::LocalAction;
 const EMPTY_REPLY: &str = "Please send a question or use /help.";
 
 #[derive(Deserialize)]
@@ -28,6 +31,7 @@ struct Config {
 struct Features {
     quick_references: bool,
     conversational_responses: bool,
+    interactive_menus: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -35,6 +39,7 @@ struct Features {
 enum Kind {
     QuickReference,
     Conversation,
+    Menu,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -57,7 +62,12 @@ struct CommandConfig {
     scope: Scope,
     #[serde(default = "enabled_by_default")]
     enabled: bool,
-    response_file: String,
+    #[serde(default)]
+    response_file: Option<String>,
+    #[serde(default)]
+    access: Access,
+    #[serde(default)]
+    options: Vec<menu::OptionConfig>,
 }
 
 fn enabled_by_default() -> bool {
@@ -110,6 +120,7 @@ impl Profile {
         validate_label("profile name", &config.name)?;
         validate_label("profile specialty", &config.specialty)?;
         let definitions: Vec<CommandConfig> = if config.features.quick_references
+            || config.features.interactive_menus
             || config.features.conversational_responses
             || root.join("commands.json").try_exists()?
         {
@@ -138,6 +149,7 @@ impl Profile {
             let feature_enabled = match definition.kind {
                 Kind::QuickReference => config.features.quick_references,
                 Kind::Conversation => config.features.conversational_responses,
+                Kind::Menu => config.features.interactive_menus,
             };
             let active = definition.enabled && feature_enabled;
             let mut keys = std::collections::HashSet::new();
@@ -145,6 +157,7 @@ impl Profile {
                 let key = normalize(alias);
                 if key.is_empty()
                     || CoreCommand::find(&key).is_some()
+                    || key == "cancel"
                     || key == "auth"
                     || key.starts_with("auth ")
                 {
@@ -161,9 +174,21 @@ impl Profile {
                     return Err(invalid(&format!("Conflicting command alias: {key}")));
                 }
             }
+            if definition.kind != Kind::Menu && definition.response_file.is_none() {
+                return Err(invalid("Missing response_file"));
+            }
             // Disabled commands do not require their content files to exist.
-            let response = if active {
-                let path = confined_path(&root, &definition.response_file)?;
+            let response = if definition.kind == Kind::Menu {
+                if definition.response_file.is_some() {
+                    return Err(invalid("Menus use options instead of response_file"));
+                }
+                String::new()
+            } else if active {
+                let file = definition
+                    .response_file
+                    .as_deref()
+                    .ok_or_else(|| invalid("Missing response_file"))?;
+                let path = confined_path(&root, file)?;
                 let text = fs::read_to_string(path)?;
                 if text.trim().is_empty() {
                     return Err(invalid("Command response cannot be empty"));
@@ -178,6 +203,7 @@ impl Profile {
                 active,
             });
         }
+        profile.validate_menus()?;
         Ok(profile)
     }
 
@@ -209,7 +235,7 @@ impl Profile {
         ];
         for command in &self.commands {
             if command.active
-                && command.config.kind == Kind::QuickReference
+                && command.config.kind != Kind::Conversation
                 && (!group || command.config.scope == Scope::Any)
             {
                 lines.push(format!(
@@ -243,14 +269,12 @@ impl Profile {
             return Some(command.reply(self, group, sender, runtime));
         }
         if let Some(index) = self.aliases.get(&key) {
-            let command = &self.commands[*index];
-            if !command.active {
-                return Some("This command is disabled.".to_string());
-            }
-            if group && command.config.scope == Scope::Direct {
-                return Some("Please message me directly to use this command.".to_string());
-            }
-            return Some(command.response.clone());
+            return Some(match self.configured_action(*index, group, false) {
+                LocalAction::Reply(text) => text,
+                LocalAction::Menu(_, _) => {
+                    "Interactive menus are available in live Signal mode.".into()
+                }
+            });
         }
         if text.trim_start().starts_with('/') {
             return Some("Unknown command. Use /help for available commands.".to_string());

@@ -41,16 +41,17 @@ profiles/my-shop/
   "specialty": "My Shop Specialty",
   "features": {
     "quick_references": true,
-    "conversational_responses": true
+    "conversational_responses": true,
+    "interactive_menus": true
   }
 }
 ```
 
-Set the bot's name and specialty, and enable the desired features. Both features default to `false` when omitted.
+Set the bot's name and specialty, and enable the desired features. Feature switches default to `false` when omitted.
 
 ### commands.json
 
-Required when either feature is enabled.
+Required when any feature is enabled.
 
 ```json
 [
@@ -71,12 +72,14 @@ Required when either feature is enabled.
 | `command` | Lowercase command name without `/`. |
 | `description` | Command description. |
 | `aliases` | Optional alternative commands or phrases. |
-| `kind` | `quick_reference` or `conversation`. |
+| `kind` | `quick_reference`, `conversation`, or `menu`. |
 | `scope` | `any` (default) or `direct`. |
 | `enabled` | Whether the command is enabled (default: `true`). |
-| `response_file` | Text file relative to the profile directory. |
+| `response_file` | Text file relative to the profile directory (quick references and conversational replies). |
+| `access` | `public` (default) or `authorized`. |
+| `options` | Menu options (see below). |
 
-Quick references appear in `/help`. Conversational responses do not. Both the command and its corresponding feature must be enabled.
+Quick references and menus appear in `/help`. Conversational responses do not. Both the command and its corresponding feature must be enabled.
 
 Command names and aliases must be unique and cannot conflict with built-in commands.
 
@@ -90,7 +93,25 @@ Contact your designated shop representative through approved channels.
 
 Configured responses are sent without using the LLM. Review static responses against current authorized publications and local policy before enabling them.
 
-A `direct` scope limits a command to direct messages; it does not restrict who can use it.
+A `direct` scope limits a command to direct messages. Use `"access": "authorized"` to restrict it to authorized users and administrators.
+
+### Interactive Menus
+
+Enable `interactive_menus` and add a command like this to `commands.json`:
+
+```json
+{
+  "command": "shopmenu",
+  "description": "Shop menu",
+  "kind": "menu",
+  "scope": "direct",
+  "options": [
+    { "label": "Contact instructions", "command": "contacts" }
+  ]
+}
+```
+
+Options reference enabled quick references by their command names. Users reply with a number or option label. Menus expire after five minutes; `/cancel` closes the current menu. A new command replaces it. Group selections must address the bot, for example `!bot 1`. Access and conversation restrictions apply to the menu and selected command.
 
 ## Core Commands
 
@@ -157,7 +178,7 @@ New authorized users receive a welcome message. Updating an existing user does n
 
 Administrators are configured in `.env`, not through authorization commands. Explicit administrator UUIDs are preferable for long-term use because phone numbers can be reassigned.
 
-All existing commands and document questions remain public, subject to conversation restrictions. Authorization provides the foundation for future restricted features.
+Document questions and core commands remain public, subject to conversation restrictions. Profile commands can require authorization.
 
 ### Question Cooldown
 

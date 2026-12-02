@@ -4,6 +4,7 @@
   "specialty": "Example Maintenance Shop",
   "features": {
     "quick_references": true,
-    "conversational_responses": false
+    "conversational_responses": false,
+    "interactive_menus": true
   }
 }

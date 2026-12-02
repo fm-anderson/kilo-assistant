@@ -578,3 +578,129 @@ fn cooldown_counts_failed_attempts_and_handles_disabled_mode() {
         "answer"
     );
 }
+
+fn menu_profile() -> Profile {
+    Profile::from_directory(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles/example"),
+    )
+    .unwrap()
+}
+
+fn menu_message(
+    security: &mut Security,
+    profile: &Profile,
+    text: &str,
+    uuid: &str,
+    group: bool,
+) -> String {
+    security
+        .handle(
+            &message(text, Some(uuid), None, group),
+            profile,
+            None,
+            &mut MockTransport::default(),
+            |_, _| panic!("menu must not invoke RAG"),
+        )
+        .text
+}
+
+#[test]
+fn menu_selections_are_local_and_isolated() {
+    let profile = menu_profile();
+    let mut security = security(Some(ADMIN), 10);
+    let send = |security: &mut Security, text, uuid, group| {
+        menu_message(security, &profile, text, uuid, group)
+    };
+    assert!(send(&mut security, "/shopmenu", USER, false).contains("1. Contact instructions"));
+    assert!(send(&mut security, "1", OTHER, false).contains("complete question"));
+    assert!(send(&mut security, "1", USER, true).contains("complete question"));
+    assert!(send(&mut security, "9", USER, false).contains("Invalid option"));
+    assert_eq!(
+        send(&mut security, "1", USER, false),
+        profile.route("contacts", false).unwrap()
+    );
+    assert!(send(&mut security, "1", USER, false).contains("complete question"));
+    send(&mut security, "shopmenu", USER, false);
+    assert_eq!(
+        send(&mut security, "Contact instructions", USER, false),
+        profile.route("contacts", false).unwrap()
+    );
+    assert!(send(&mut security, "shopmenu", USER, true).contains("directly"));
+}
+
+#[test]
+fn menus_cancel_and_new_commands_replace_sessions() {
+    let profile = menu_profile();
+    let mut security = security(None, 10);
+    let send = |security: &mut Security, text| menu_message(security, &profile, text, USER, false);
+    send(&mut security, "shopmenu");
+    assert_eq!(send(&mut security, "/cancel"), "Menu cancelled.");
+    assert_eq!(send(&mut security, "cancel"), "No active menu.");
+    send(&mut security, "shopmenu");
+    assert_eq!(send(&mut security, "ping"), "pong");
+    assert!(send(&mut security, "1").contains("complete question"));
+    send(&mut security, "shopmenu");
+    send(&mut security, "shopmenu");
+    assert!(send(&mut security, "1").contains("representative"));
+}
+
+#[test]
+fn menu_access_is_rechecked_after_revocation_and_direct_invocation_is_protected() {
+    let profile = menu_profile();
+    let mut security = security(Some(ADMIN), 10);
+    assert!(
+        menu_message(&mut security, &profile, "/authorized-info", USER, false)
+            .contains("requires authorized")
+    );
+    assert!(
+        profile
+            .route("authorized-info", false)
+            .unwrap()
+            .contains("requires authorized")
+    );
+    command(
+        &mut security,
+        &format!("/auth add {USER} Test User"),
+        Some(ADMIN),
+        None,
+        false,
+    );
+    assert!(
+        menu_message(&mut security, &profile, "authorized-info", USER, false)
+            .contains("Example authorized-user instructions")
+    );
+    menu_message(&mut security, &profile, "shopmenu", USER, false);
+    command(
+        &mut security,
+        &format!("/auth remove {USER}"),
+        Some(ADMIN),
+        None,
+        false,
+    );
+    assert!(
+        menu_message(&mut security, &profile, "2", USER, false).contains("requires authorized")
+    );
+    menu_message(&mut security, &profile, "shopmenu", ADMIN, false);
+    assert!(
+        menu_message(
+            &mut security,
+            &profile,
+            "Authorized instructions",
+            ADMIN,
+            false
+        )
+        .contains("Example authorized-user instructions")
+    );
+}
+
+#[test]
+fn sessions_expire_without_extending_on_reads() {
+    use super::sessions::Sessions;
+    let mut sessions = Sessions::default();
+    let key = Sessions::key(&message("shopmenu", Some(USER), None, false)).unwrap();
+    let now = Instant::now();
+    assert!(sessions.open(key.clone(), 0, now));
+    assert_eq!(sessions.get(&key, now + Duration::from_secs(299)), Some(0));
+    assert_eq!(sessions.get(&key, now + Duration::from_secs(300)), None);
+    assert!(!sessions.close(&key));
+}

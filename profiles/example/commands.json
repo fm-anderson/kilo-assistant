@@ -8,5 +8,29 @@
     "kind": "quick_reference",
     "scope": "direct",
     "response_file": "responses/contacts.txt"
+  },
+  {
+    "command": "authorized-info",
+    "description": "Example authorized-user instructions",
+    "kind": "quick_reference",
+    "scope": "direct",
+    "access": "authorized",
+    "response_file": "responses/authorized-info.txt"
+  },
+  {
+    "command": "shopmenu",
+    "description": "Example shop menu",
+    "kind": "menu",
+    "scope": "direct",
+    "options": [
+      {
+        "label": "Contact instructions",
+        "command": "contacts"
+      },
+      {
+        "label": "Authorized instructions",
+        "command": "authorized-info"
+      }
+    ]
   }
 ]

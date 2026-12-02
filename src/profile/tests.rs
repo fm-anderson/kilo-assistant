@@ -392,3 +392,36 @@ fn runtime_commands_read_active_index_and_loaded_configuration() {
     );
     assert!(!manuals.contains("/private"));
 }
+
+#[test]
+fn menu_configuration_rejects_invalid_targets_and_duplicate_labels() {
+    let f = Fixture::new();
+    f.write("profile.json", r#"{"version":1,"name":"Test","specialty":"Test shop","features":{"quick_references":true,"interactive_menus":true}}"#);
+    for options in [
+        serde_json::json!([]),
+        serde_json::json!([{"label":"Missing","command":"missing"}]),
+        serde_json::json!([{"label":"Same","command":"alpha"},{"label":"same!","command":"alpha"}]),
+        serde_json::json!([{"label":"1","command":"alpha"}]),
+    ] {
+        f.write(
+            "commands.json",
+            &serde_json::json!([
+                definition("alpha", "alias", "reply.txt", true),
+                {"command":"shopmenu","description":"Menu","kind":"menu","options":options}
+            ])
+            .to_string(),
+        );
+        assert!(f.load().is_err());
+    }
+    f.write("commands.json", &serde_json::json!([
+        definition("alpha", "alias", "reply.txt", true),
+        {"command":"shopmenu","description":"Menu","kind":"menu","options":[{"label":"Option","command":"alpha"}]}
+    ]).to_string());
+    assert!(
+        f.load()
+            .unwrap()
+            .route("help", false)
+            .unwrap()
+            .contains("/shopmenu")
+    );
+}
