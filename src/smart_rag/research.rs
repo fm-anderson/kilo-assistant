@@ -75,8 +75,8 @@ pub(super) fn run(
                     }
                     Assessment::NeedsResearch {
                         partial_answer: None,
-                    }
-                    | Assessment::OutOfScope => {}
+                    } => {}
+                    Assessment::OutOfScope => return Ok(Some(llm::OUT_OF_SCOPE.to_string())),
                 }
             }
         }
@@ -178,8 +178,8 @@ pub(super) fn run(
                 }
                 Assessment::NeedsResearch {
                     partial_answer: None,
-                }
-                | Assessment::OutOfScope => {}
+                } => {}
+                Assessment::OutOfScope => return Ok(Some(llm::OUT_OF_SCOPE.to_string())),
             }
         }
         Ok(None)

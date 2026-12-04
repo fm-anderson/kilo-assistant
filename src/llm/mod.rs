@@ -17,6 +17,8 @@ pub(crate) use settings::{AnswerModels, load_answer_models};
 pub(crate) use settings::{answer_timeout, read_dotenv, setting};
 pub use structured::{ConfiguredGenerator, StructuredGenerator};
 
+pub(crate) const OUT_OF_SCOPE: &str =
+    "This question is outside the scope of the supported documents.";
 pub(crate) const NO_EVIDENCE: &str = "I cannot find the answer in the authorized documents.";
 
 // Shared presentation rules for final answers.
@@ -103,9 +105,12 @@ pub fn answer_question<'a>(
     .map_err(io::Error::other)?;
 
     let system = format!(
-        "{instructions}\n\n{ANSWER_STYLE}\n\nRespond only with the answer text. If no supplied evidence supports any part of the question, reply exactly: {NO_EVIDENCE}"
+        "{instructions}\n\n{ANSWER_STYLE}\n\nRespond only with the answer text. If the requested task or subject is out of scope, reply exactly: {OUT_OF_SCOPE} If the task is in scope but no supplied evidence supports any part of the question, reply exactly: {NO_EVIDENCE}"
     );
     let answer = model.generate(&system, &input)?;
+    if answer.trim() == OUT_OF_SCOPE {
+        return Ok(OUT_OF_SCOPE.to_string());
+    }
     let rendered = render_citations(&answer, &sources);
 
     #[cfg(test)]

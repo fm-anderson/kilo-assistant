@@ -1,5 +1,5 @@
 use crate::knowledge::SqliteIndex;
-use crate::llm::LanguageModel;
+use crate::llm::{LanguageModel, OUT_OF_SCOPE};
 use crate::navigation::{self, Document as NavDocument, Section as NavSection};
 use std::io;
 
@@ -7,8 +7,6 @@ mod assessment;
 mod navigation_step;
 mod research;
 use assessment::{Assessment, assess, multi_part_question, review_completeness};
-
-const OUT_OF_SCOPE: &str = "This question is outside the scope of the supported documents.";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Config {
@@ -247,7 +245,10 @@ fn answer_with_models(
             Ok(Assessment::NeedsResearch {
                 partial_answer: Some(answer),
             }) => partial_answer = Some(answer),
-            Ok(_) => {}
+            Ok(Assessment::OutOfScope) => return Ok(OUT_OF_SCOPE.to_string()),
+            Ok(Assessment::NeedsResearch {
+                partial_answer: None,
+            }) => {}
             Err(error) => return research::recover_partial(partial_answer, error),
         }
     }

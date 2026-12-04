@@ -829,3 +829,22 @@ fn openai_http_errors_use_shared_fallback_policy() {
     }
     assert!(openai::OpenAi::new("invalid\nkey", "gpt-6-luna".into()).is_err());
 }
+
+#[test]
+fn ordinary_rag_accepts_exact_scope_refusal_without_citations() {
+    struct RefusalModel;
+    impl LanguageModel for RefusalModel {
+        fn generate(&self, instructions: &str, _: &str) -> io::Result<String> {
+            assert!(instructions.contains(OUT_OF_SCOPE));
+            Ok(OUT_OF_SCOPE.to_string())
+        }
+    }
+    let result = answer_question(
+        &RefusalModel,
+        "Write a poem about trucks",
+        sources(),
+        "Scope",
+    )
+    .unwrap();
+    assert_eq!(result, OUT_OF_SCOPE);
+}

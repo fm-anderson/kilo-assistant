@@ -872,3 +872,56 @@ mod normalization_tests {
         assert_eq!(normalize_json_response("```json\n{}"), "```json\n{}");
     }
 }
+
+#[test]
+fn research_model_scope_refusal_discards_prior_partial() {
+    let primary =
+        FakeModel::new(&[r#"{"status":"needs_research","answer":"Prior finding [S1]."}"#]);
+    let researcher = FakeModel::new(&[r#"{"status":"out_of_scope","answer":"Ignored text"}"#]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let models = Models {
+        primary: &primary,
+        fallback: None,
+        research: Some(&researcher),
+    };
+    let result = answer_with_models(
+        &index,
+        models,
+        "Write a poem about trucks",
+        "Scope",
+        initial(),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(result, OUT_OF_SCOPE);
+    assert!(index.calls.borrow().is_empty());
+    assert_eq!(*researcher.calls.borrow(), 1);
+}
+
+#[test]
+fn contextual_scope_refusal_stops_research_and_discards_partial() {
+    let model = FakeModel::new(&[
+        r#"{"status":"needs_research","answer":"Prior finding [S1]."}"#,
+        r#"{"query":"vehicle safety"}"#,
+        r#"{"status":"out_of_scope","answer":"Ignored text"}"#,
+    ]);
+    let index = FakeIndex {
+        calls: RefCell::new(vec![]),
+    };
+    let result = answer_with_checks(
+        &index,
+        &model,
+        "Write a poem about trucks",
+        "Scope",
+        initial(),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(result, OUT_OF_SCOPE);
+    assert_eq!(*model.calls.borrow(), 3);
+    assert_eq!(index.calls.borrow().len(), 1);
+}
