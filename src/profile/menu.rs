@@ -20,6 +20,7 @@ pub(super) struct OptionConfig {
 
 pub(crate) enum LocalAction {
     Reply(String),
+    Multipart(Vec<crate::bot::ReplyPart>),
     Menu(usize, String),
 }
 
@@ -115,6 +116,9 @@ impl Profile {
             }
             lines.push("\nReply with a number or option name, or /cancel.".into());
             return LocalAction::Menu(index, lines.join("\n"));
+        }
+        if !command.parts.is_empty() {
+            return LocalAction::Multipart(command.parts.clone());
         }
         LocalAction::Reply(command.response.clone())
     }

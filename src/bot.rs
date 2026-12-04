@@ -20,11 +20,46 @@ pub struct IncomingMessage {
     pub text: String,
     pub group_id: Option<String>,
     pub mentions: Vec<Mention>,
+    pub has_attachments: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReplyPart {
+    pub text: String,
+    pub attachments: Vec<String>,
 }
 
 pub struct OutgoingMessage {
     pub destination: Destination,
     pub text: String,
+    pub attachments: Vec<String>,
+    pub followups: Vec<ReplyPart>,
+}
+
+pub(crate) const ATTACHMENT_UNSUPPORTED: &str =
+    "Attachments are not supported. Please type your question or use /help for commands.";
+
+impl OutgoingMessage {
+    pub(crate) fn new(message: &IncomingMessage, text: String) -> Self {
+        Self {
+            destination: match &message.group_id {
+                Some(id) => Destination::Group(id.clone()),
+                None => Destination::Direct(message.sender.clone()),
+            },
+            text,
+            attachments: Vec::new(),
+            followups: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_parts(message: &IncomingMessage, parts: Vec<ReplyPart>) -> Self {
+        let mut parts = parts.into_iter();
+        let first = parts.next().expect("validated nonempty reply");
+        let mut reply = Self::new(message, first.text);
+        reply.attachments = first.attachments;
+        reply.followups = parts.collect();
+        reply
+    }
 }
 
 #[cfg(test)]
@@ -65,6 +100,9 @@ pub(crate) fn handle_profile_message_with_runtime(
     runtime: Option<&crate::profile::Runtime<'_>>,
     answer: impl FnOnce(&str) -> io::Result<String>,
 ) -> OutgoingMessage {
+    if message.has_attachments {
+        return OutgoingMessage::new(message, ATTACHMENT_UNSUPPORTED.into());
+    }
     let question = message.text.trim();
 
     let text = match profile.route_with_runtime(
@@ -90,12 +128,7 @@ pub(crate) fn handle_profile_message_with_runtime(
         },
     };
 
-    let destination = match &message.group_id {
-        Some(group_id) => Destination::Group(group_id.clone()),
-        None => Destination::Direct(message.sender.clone()),
-    };
-
-    OutgoingMessage { destination, text }
+    OutgoingMessage::new(message, text)
 }
 
 #[cfg(test)]
@@ -116,6 +149,7 @@ mod tests {
                 text: text.to_string(),
                 group_id: None,
                 mentions: Vec::new(),
+                has_attachments: false,
             };
 
             let reply = handle_message_with_answer(&incoming, |_| {
@@ -142,6 +176,7 @@ mod tests {
                     text: text.to_string(),
                     group_id: group_id.clone(),
                     mentions: Vec::new(),
+                    has_attachments: false,
                 };
 
                 let reply = handle_message_with_answer(&incoming, |_| {
@@ -173,6 +208,7 @@ mod tests {
             text: "  What is OLVIMS?  ".to_string(),
             group_id: None,
             mentions: Vec::new(),
+            has_attachments: false,
         };
 
         let reply = handle_message_with_answer(&incoming, |question| {
@@ -193,6 +229,7 @@ mod tests {
                 text: "  What is SF 91?  ".to_string(),
                 group_id,
                 mentions: Vec::new(),
+                has_attachments: false,
             };
 
             let reply = handle_message_with_answer(&incoming, |question| {
@@ -221,6 +258,7 @@ mod tests {
             text: "What is SF 91?".to_string(),
             group_id: Some("group-abc".to_string()),
             mentions: Vec::new(),
+            has_attachments: false,
         };
 
         for outcome in [

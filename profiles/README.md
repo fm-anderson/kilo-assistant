@@ -78,6 +78,7 @@ Required when any feature is enabled.
 | `response_file` | Text file relative to the profile directory (quick references and conversational replies). |
 | `access` | `public` (default) or `authorized`. |
 | `options` | Menu options (see below). |
+| `parts` | Ordered text and attachment replies (quick references only; replaces `response_file`). |
 
 Quick references and menus appear in `/help`. Conversational responses do not. Both the command and its corresponding feature must be enabled.
 
@@ -94,6 +95,29 @@ Contact your designated shop representative through approved channels.
 Configured responses are sent without using the LLM. Review static responses against current authorized publications and local policy before enabling them.
 
 A `direct` scope limits a command to direct messages. Use `"access": "authorized"` to restrict it to authorized users and administrators.
+
+### Multipart Replies and Attachments
+
+For a quick reference that sends several messages, use `parts` instead of `response_file`:
+
+```json
+{
+  "command": "attachment-demo",
+  "description": "Example multipart reply",
+  "kind": "quick_reference",
+  "scope": "direct",
+  "access": "authorized",
+  "parts": [
+    {"response_file": "responses/attachment-intro.txt"},
+    {"response_file": "responses/attachment-caption.txt", "attachments": ["attachments/sample.txt"]},
+    {"attachments": ["attachments/sample.png"]}
+  ]
+}
+```
+
+Each part must contain text, one or more files, or both. Limits: 10 parts per command, 4 attachments per part, 10 MiB per nonempty file. Paths are relative to the profile and validated at startup. Keep profile files and directories writable only by trusted administrators; the Signal daemon must be able to read the files at send time. Restart after changes. Menu options can reference multipart quick references; the same access and scope checks apply.
+
+Parts are sent in order, each awaiting acknowledgment. A failed send stops the remaining parts; already accepted messages are not replayed. Incoming attachments (including messages with captions) receive a text-only reminder after group activation. Their contents are not read or sent to the LLM by the Rust bot. Signal itself may download incoming files; use the daemon's `--ignore-attachments` option if supported and verified with your installed version.
 
 ### Interactive Menus
 

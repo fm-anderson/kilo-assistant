@@ -63,6 +63,7 @@ fn main() {
                 text: args.join(" "),
                 group_id: None,
                 mentions: Vec::new(),
+                has_attachments: false,
             };
 
             let profile = commands::load_profile();

@@ -25,6 +25,7 @@ fn incoming(text: &str, group: bool) -> IncomingMessage {
         text: text.to_string(),
         group_id: group.then(|| "test-group".to_string()),
         mentions: Vec::new(),
+        has_attachments: false,
     }
 }
 
@@ -84,6 +85,7 @@ fn configured_commands_skip_model_and_preserve_destination() {
         text: "quick check".into(),
         group_id: Some("group".into()),
         mentions: vec![],
+        has_attachments: false,
     };
     let reply = handle_profile_message_with_answer(&message, &profile, |_| {
         panic!("static command called model")
@@ -104,6 +106,7 @@ fn document_questions_keep_original_punctuation() {
         text: "  Can I use this equipment?  ".into(),
         group_id: None,
         mentions: vec![],
+        has_attachments: false,
     };
     let reply = handle_profile_message_with_answer(&message, &profile, |question| {
         assert_eq!(question, "Can I use this equipment?");
@@ -423,5 +426,66 @@ fn menu_configuration_rejects_invalid_targets_and_duplicate_labels() {
             .route("help", false)
             .unwrap()
             .contains("/shopmenu")
+    );
+}
+
+#[test]
+fn multipart_config_validates_files_and_rejects_unsafe_paths() {
+    use serde_json::json;
+    let fixture = Fixture::new();
+    fixture.write("asset.txt", "example asset");
+    fixture.write("empty.txt", "");
+    let outside = Fixture::new();
+    std::os::unix::fs::symlink(outside.0.join("reply.txt"), fixture.0.join("escape.txt")).unwrap();
+    for parts in [
+        json!([{}]),
+        json!([{"response_file":"empty.txt"}]),
+        json!([{"attachments":["empty.txt"]}]),
+        json!([{"attachments":["missing.txt"]}]),
+        json!([{"attachments":["../secret.txt"]}]),
+        json!([{"attachments":["/etc/passwd"]}]),
+        json!([{"attachments":["escape.txt"]}]),
+        json!([{"attachments":["asset.txt","asset.txt","asset.txt","asset.txt","asset.txt"]}]),
+        json!(vec![json!({"response_file":"reply.txt"}); 11]),
+    ] {
+        fixture.write(
+            "commands.json",
+            &json!([{
+                "command":"alpha","description":"Example","kind":"quick_reference","parts":parts
+            }])
+            .to_string(),
+        );
+        assert!(fixture.load().is_err(), "accepted invalid parts: {parts}");
+    }
+    fixture.write(
+        "commands.json",
+        &json!([{
+            "command":"alpha","description":"Example","kind":"quick_reference",
+            "response_file":"reply.txt","parts":[{"attachments":["asset.txt"]}]
+        }])
+        .to_string(),
+    );
+    assert!(fixture.load().is_err());
+    fixture.write(
+        "commands.json",
+        &json!([{
+            "command":"alpha","description":"Example","kind":"quick_reference",
+            "parts":[{"response_file":"reply.txt"},{"attachments":["asset.txt"]}]
+        }])
+        .to_string(),
+    );
+    let profile = fixture.load().unwrap();
+    let index = profile.configured_index("alpha").unwrap();
+    let LocalAction::Multipart(parts) = profile.configured_action(index, false, false) else {
+        panic!("expected multipart reply");
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].text, "sample response");
+    assert!(parts[0].attachments.is_empty());
+    assert!(parts[1].text.is_empty());
+    assert_eq!(parts[1].attachments.len(), 1);
+    assert_eq!(
+        Path::new(&parts[1].attachments[0]),
+        fixture.0.join("asset.txt").canonicalize().unwrap()
     );
 }

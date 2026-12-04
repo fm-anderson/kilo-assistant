@@ -159,6 +159,8 @@ fn sends_signal_reply_over_socket() {
     let reply = OutgoingMessage {
         destination: Destination::Direct("+15550000001".to_string()),
         text: "pong".to_string(),
+        attachments: Vec::new(),
+        followups: Vec::new(),
     };
 
     write_signal_reply(&mut bot, Some("+15550000099"), &reply, 42).unwrap();
@@ -232,6 +234,8 @@ fn single_account_daemon_omits_account_param() {
     let reply = OutgoingMessage {
         destination: Destination::Direct("+15550000001".to_string()),
         text: "pong".to_string(),
+        attachments: Vec::new(),
+        followups: Vec::new(),
     };
     let mut buffer = Vec::new();
     write_signal_reply(&mut buffer, None, &reply, 7).unwrap();
@@ -848,6 +852,8 @@ fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
                         |id| Destination::Group(id.clone()),
                     ),
                     text: text.into(),
+                    attachments: Vec::new(),
+                    followups: Vec::new(),
                 }
             };
             Ok(reply)
@@ -948,9 +954,179 @@ fn typing_refreshes_during_answering_and_stops_before_reply() {
             Ok(OutgoingMessage {
                 destination: Destination::Direct(incoming.sender.clone()),
                 text: text.into(),
+                attachments: Vec::new(),
+                followups: Vec::new(),
             })
         },
     );
     server.join().unwrap();
     result.unwrap();
+}
+
+#[test]
+fn attachment_only_notifications_are_preserved_and_group_activation_applies() {
+    use serde_json::json;
+    let notification = |text: serde_json::Value, group: bool| {
+        let mut data =
+            json!({"message":text,"attachments":[{"id":"sample","contentType":"image/png"}]});
+        if group {
+            data["groupInfo"] = json!({"groupId":"group-abc"});
+        }
+        json!({"method":"receive","params":{"envelope":{"sourceNumber":"+15550000001","dataMessage":data}}})
+    };
+    let direct = notification(serde_json::Value::Null, false);
+    let mut missing_text = direct.clone();
+    missing_text["params"]["envelope"]["dataMessage"]
+        .as_object_mut()
+        .unwrap()
+        .remove("message");
+    for value in [direct, missing_text, notification(json!("ping"), false)] {
+        let mut reader = io::Cursor::new(format!("{value}\n"));
+        let incoming = read_signal_message(&mut reader).unwrap().unwrap();
+        assert!(incoming.has_attachments);
+        assert_eq!(
+            handle_message(&incoming).text,
+            crate::bot::ATTACHMENT_UNSUPPORTED
+        );
+        let mut reader = io::Cursor::new(format!(
+            "{value}\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}\n"
+        ));
+        let mut pending = VecDeque::new();
+        read_send_ack(&mut reader, 1, &mut pending).unwrap();
+        assert!(pending.pop_front().unwrap().has_attachments);
+    }
+    for (text, addressed) in [
+        (serde_json::Value::Null, false),
+        (json!("ping"), false),
+        (json!("!bot ping"), true),
+    ] {
+        let mut incoming =
+            parse_signal_notification(&notification(text, true).to_string()).unwrap();
+        assert_eq!(group_activation().prepare(&mut incoming), addressed);
+        if addressed {
+            let reply = handle_message(&incoming);
+            assert_eq!(reply.destination, Destination::Group("group-abc".into()));
+            assert_eq!(reply.text, crate::bot::ATTACHMENT_UNSUPPORTED);
+        }
+    }
+}
+
+fn exercise_multipart(reject_second: bool, group: bool) {
+    use super::socket::run_connection;
+    use crate::bot::ReplyPart;
+    use serde_json::json;
+    use std::time::Duration;
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    daemon
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    bot.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        let mut data = json!({"message":"demo"});
+        if group {
+            data["message"] = json!("!bot demo");
+            data["groupInfo"] = json!({"groupId":"group-abc"});
+        }
+        let notification = json!({"method":"receive","params":{"envelope":{"sourceNumber":"+15550000001","dataMessage":data}}});
+        writeln!(reader.get_mut(), "{notification}").unwrap();
+        let expected = if reject_second { 2 } else { 4 };
+        for id in 1..=expected {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["id"], id);
+            assert_eq!(request["method"], "send");
+            if group && id <= 3 {
+                assert_eq!(request["params"]["groupId"], "group-abc");
+                assert!(request["params"].get("recipient").is_none());
+            } else {
+                assert_eq!(request["params"]["recipient"], json!(["+15550000001"]));
+            }
+            match id {
+                1 => {
+                    assert_eq!(request["params"]["message"], "First");
+                    assert!(request["params"].get("attachments").is_none());
+                    // Arrives while the first send is awaiting acknowledgment.
+                    let ping = json!({"method":"receive","params":{"envelope":{"sourceNumber":"+15550000001","dataMessage":{"message":"ping"}}}});
+                    writeln!(reader.get_mut(), "{ping}").unwrap();
+                }
+                2 => {
+                    assert_eq!(request["params"]["message"], "Caption");
+                    assert_eq!(
+                        request["params"]["attachments"],
+                        json!(["/example/sample.txt"])
+                    );
+                }
+                3 => {
+                    assert!(request["params"].get("message").is_none());
+                    assert_eq!(
+                        request["params"]["attachments"],
+                        json!(["/example/sample.png"])
+                    );
+                }
+                4 => assert_eq!(request["params"]["message"], "pong"),
+                _ => unreachable!(),
+            }
+            let response = if reject_second && id == 2 {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Rejected"}})
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"result":{}})
+            };
+            writeln!(reader.get_mut(), "{response}").unwrap();
+        }
+        if reject_second {
+            // The client must not send the remaining part or replay the first.
+            let mut line = String::new();
+            assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+        }
+    });
+    let mut handled = Vec::new();
+    let result = run_connection(bot, None, &group_activation(), &mut |incoming, _, _| {
+        handled.push(incoming.text.clone());
+        if incoming.text == "ping" {
+            return Ok(handle_message(incoming));
+        }
+        Ok(OutgoingMessage::from_parts(
+            incoming,
+            vec![
+                ReplyPart {
+                    text: "First".into(),
+                    attachments: Vec::new(),
+                },
+                ReplyPart {
+                    text: "Caption".into(),
+                    attachments: vec!["/example/sample.txt".into()],
+                },
+                ReplyPart {
+                    text: String::new(),
+                    attachments: vec!["/example/sample.png".into()],
+                },
+            ],
+        ))
+    });
+    server.join().unwrap();
+    if reject_second {
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("reply will not be retried")
+        );
+        assert_eq!(handled, ["demo"]);
+    } else {
+        result.unwrap();
+        assert_eq!(handled, ["demo", "ping"]);
+    }
+}
+
+#[test]
+fn multipart_sends_in_order_and_preserves_pending_messages() {
+    exercise_multipart(false, false);
+    exercise_multipart(false, true);
+}
+
+#[test]
+fn multipart_stops_on_failed_part_without_replay() {
+    exercise_multipart(true, false);
 }

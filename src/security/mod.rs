@@ -6,7 +6,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-use crate::bot::{Destination, IncomingMessage, OutgoingMessage};
+use crate::bot::{ATTACHMENT_UNSUPPORTED, IncomingMessage, OutgoingMessage};
 use authorization::admin_set;
 pub(crate) use authorization::{AuthorizationTransport, canonical_uuid};
 use cooldown::Cooldown;
@@ -89,23 +89,20 @@ impl Security {
         transport: &mut T,
         answer: impl FnOnce(&str, &mut T) -> io::Result<String>,
     ) -> OutgoingMessage {
+        if message.has_attachments {
+            return OutgoingMessage::new(message, ATTACHMENT_UNSUPPORTED.into());
+        }
         let key = sessions::Sessions::key(message);
         let local = if let Some(text) = self.command(message, profile.name(), transport) {
             if let Some(key) = &key {
                 self.sessions.close(key);
             }
-            Some(text)
+            Some(OutgoingMessage::new(message, text))
         } else {
             self.menu_reply(message, profile, key)
         };
-        if let Some(text) = local {
-            return OutgoingMessage {
-                destination: match &message.group_id {
-                    Some(id) => Destination::Group(id.clone()),
-                    None => Destination::Direct(message.sender.clone()),
-                },
-                text,
-            };
+        if let Some(reply) = local {
+            return reply;
         }
         let admin = self.is_admin(message);
         let mut reply = crate::bot::handle_profile_message_with_runtime(

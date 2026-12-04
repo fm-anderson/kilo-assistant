@@ -10,6 +10,7 @@ mod tests;
 
 mod core;
 mod menu;
+mod multipart;
 use self::core::CoreCommand;
 pub(crate) use self::core::Runtime;
 use menu::Access;
@@ -68,6 +69,8 @@ struct CommandConfig {
     access: Access,
     #[serde(default)]
     options: Vec<menu::OptionConfig>,
+    #[serde(default)]
+    parts: Vec<multipart::PartConfig>,
 }
 
 fn enabled_by_default() -> bool {
@@ -77,6 +80,7 @@ fn enabled_by_default() -> bool {
 struct Command {
     config: CommandConfig,
     response: String,
+    parts: Vec<crate::bot::ReplyPart>,
     active: bool,
 }
 
@@ -174,8 +178,12 @@ impl Profile {
                     return Err(invalid(&format!("Conflicting command alias: {key}")));
                 }
             }
-            if definition.kind != Kind::Menu && definition.response_file.is_none() {
-                return Err(invalid("Missing response_file"));
+            let parts = multipart::load_parts(&root, &definition, active)?;
+            if definition.kind != Kind::Menu
+                && definition.response_file.is_none()
+                && definition.parts.is_empty()
+            {
+                return Err(invalid("Missing response_file or parts"));
             }
             // Disabled commands do not require their content files to exist.
             let response = if definition.kind == Kind::Menu {
@@ -183,7 +191,7 @@ impl Profile {
                     return Err(invalid("Menus use options instead of response_file"));
                 }
                 String::new()
-            } else if active {
+            } else if active && definition.parts.is_empty() {
                 let file = definition
                     .response_file
                     .as_deref()
@@ -200,6 +208,7 @@ impl Profile {
             profile.commands.push(Command {
                 config: definition,
                 response,
+                parts,
                 active,
             });
         }
@@ -271,6 +280,9 @@ impl Profile {
         if let Some(index) = self.aliases.get(&key) {
             return Some(match self.configured_action(*index, group, false) {
                 LocalAction::Reply(text) => text,
+                LocalAction::Multipart(_) => {
+                    "Multipart replies are available in live Signal mode.".into()
+                }
                 LocalAction::Menu(_, _) => {
                     "Interactive menus are available in live Signal mode.".into()
                 }

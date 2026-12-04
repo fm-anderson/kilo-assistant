@@ -1,7 +1,7 @@
 //! Short-lived, per-user and per-conversation menu selections.
 use super::{Role, Security, authorization::identities};
 use crate::{
-    bot::IncomingMessage,
+    bot::{IncomingMessage, OutgoingMessage},
     profile::{LocalAction, Profile},
 };
 use std::{
@@ -56,7 +56,8 @@ impl Security {
         message: &IncomingMessage,
         profile: &Profile,
         key: Option<Key>,
-    ) -> Option<String> {
+    ) -> Option<OutgoingMessage> {
+        let reply = |text: String| OutgoingMessage::new(message, text);
         let text = message.text.trim();
         let group = message.group_id.is_some();
         let now = Instant::now();
@@ -67,14 +68,14 @@ impl Security {
             .eq_ignore_ascii_case("cancel")
         {
             let closed = key.as_ref().is_some_and(|key| self.sessions.close(key));
-            return Some(
+            return Some(reply(
                 if closed {
                     "Menu cancelled."
                 } else {
                     "No active menu."
                 }
                 .into(),
-            );
+            ));
         }
 
         // Explicit commands take precedence over menu selections.
@@ -91,9 +92,9 @@ impl Security {
                 }
                 (index, Some(menu))
             } else if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-                return Some(
+                return Some(reply(
                     "Invalid option. Reply with a listed number or option name, or /cancel.".into(),
-                );
+                ));
             } else {
                 return None;
             }
@@ -109,20 +110,23 @@ impl Security {
         if let Some(menu) = parent
             && let LocalAction::Reply(reason) = profile.configured_action(menu, group, authorized)
         {
-            return Some(reason);
+            return Some(reply(reason));
         }
         match profile.configured_action(index, group, authorized) {
-            LocalAction::Reply(text) => Some(text),
+            LocalAction::Reply(text) => Some(reply(text)),
+            LocalAction::Multipart(parts) => Some(OutgoingMessage::from_parts(message, parts)),
             LocalAction::Menu(index, text) => {
                 let Some(key) = key else {
-                    return Some(
+                    return Some(reply(
                         "Your Signal identity is unavailable. Please try again later.".into(),
-                    );
+                    ));
                 };
                 if self.sessions.open(key, index, now) {
-                    Some(text)
+                    Some(reply(text))
                 } else {
-                    Some("The assistant is busy. Please try again later.".into())
+                    Some(reply(
+                        "The assistant is busy. Please try again later.".into(),
+                    ))
                 }
             }
         }

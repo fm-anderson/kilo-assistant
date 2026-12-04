@@ -30,6 +30,33 @@
       {
         "label": "Authorized instructions",
         "command": "authorized-info"
+      },
+      {
+        "label": "Sample files",
+        "command": "attachment-demo"
+      }
+    ]
+  },
+  {
+    "command": "attachment-demo",
+    "description": "Example multipart reply",
+    "kind": "quick_reference",
+    "scope": "direct",
+    "access": "authorized",
+    "parts": [
+      {
+        "response_file": "responses/attachment-intro.txt"
+      },
+      {
+        "response_file": "responses/attachment-caption.txt",
+        "attachments": [
+          "attachments/sample.txt"
+        ]
+      },
+      {
+        "attachments": [
+          "attachments/sample.png"
+        ]
       }
     ]
   }

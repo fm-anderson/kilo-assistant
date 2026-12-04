@@ -29,7 +29,12 @@ pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
         .or_else(|| field("sourceUuid"))?
         .to_string();
 
-    let text = data_message.get("message")?.as_str()?.to_string();
+    let has_attachments = has_attachments(data_message);
+    let text = match data_message.get("message").and_then(|value| value.as_str()) {
+        Some(text) => text.to_owned(),
+        None if has_attachments => String::new(),
+        None => return None,
+    };
 
     let group_id = data_message
         .get("groupInfo")
@@ -66,7 +71,26 @@ pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
         text,
         group_id,
         mentions,
+        has_attachments,
     })
+}
+
+fn has_attachments(data: &serde_json::Value) -> bool {
+    data.get("attachments")
+        .and_then(|value| value.as_array())
+        .is_some_and(|items| !items.is_empty())
+}
+
+fn is_supported_notification(json: &serde_json::Value) -> bool {
+    json["method"] == "receive"
+        && json
+            .pointer("/params/envelope/dataMessage")
+            .is_some_and(|data| {
+                data.get("message")
+                    .and_then(|value| value.as_str())
+                    .is_some()
+                    || has_attachments(data)
+            })
 }
 
 pub(super) fn read_signal_message(
@@ -82,12 +106,7 @@ pub(super) fn read_signal_message(
         let json: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        if json["method"] != "receive"
-            || json
-                .pointer("/params/envelope/dataMessage/message")
-                .and_then(|value| value.as_str())
-                .is_none()
-        {
+        if !is_supported_notification(&json) {
             continue;
         }
 
@@ -105,15 +124,37 @@ pub(super) fn write_signal_reply(
     reply: &OutgoingMessage,
     request_id: u64,
 ) -> io::Result<()> {
-    let mut params = serde_json::json!({
-        "message": reply.text,
-    });
+    write_signal_part(
+        writer,
+        account,
+        &reply.destination,
+        &reply.text,
+        &reply.attachments,
+        request_id,
+    )
+}
+
+pub(super) fn write_signal_part(
+    writer: &mut impl Write,
+    account: Option<&str>,
+    destination: &Destination,
+    text: &str,
+    attachments: &[String],
+    request_id: u64,
+) -> io::Result<()> {
+    let mut params = serde_json::json!({});
+    if !text.is_empty() || attachments.is_empty() {
+        params["message"] = serde_json::json!(text);
+    }
+    if !attachments.is_empty() {
+        params["attachments"] = serde_json::json!(attachments);
+    }
 
     if let Some(account) = account {
         params["account"] = serde_json::json!(account);
     }
 
-    match &reply.destination {
+    match destination {
         Destination::Direct(recipient) => {
             params["recipient"] = serde_json::json!([recipient]);
         }
@@ -150,13 +191,9 @@ pub(super) fn read_rpc_response(
         let response: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        // preserve notifications arriving before acknowledgment.
+        // Preserve notifications arriving before acknowledgment.
         if response["method"] == "receive" {
-            if response
-                .pointer("/params/envelope/dataMessage/message")
-                .and_then(|value| value.as_str())
-                .is_some()
-            {
+            if is_supported_notification(&response) {
                 let message = parse_signal_notification(&line).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "Invalid Signal data message")
                 })?;

@@ -1,6 +1,7 @@
 use super::activation::GroupActivation;
 use super::protocol::{
-    read_rpc_response, read_signal_message, validate_send_response, write_signal_reply,
+    read_rpc_response, read_signal_message, validate_send_response, write_signal_part,
+    write_signal_reply,
 };
 use crate::bot::Destination;
 use crate::bot::{IncomingMessage, OutgoingMessage};
@@ -14,6 +15,8 @@ use std::time::Duration;
 
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn next_reconnect_delay(delay: Duration) -> Duration {
     delay.saturating_mul(2).min(MAX_RECONNECT_DELAY)
@@ -137,6 +140,14 @@ impl Session {
         &mut self,
         write: impl FnOnce(&mut UnixStream, Option<&str>, u64) -> io::Result<()>,
     ) -> io::Result<Value> {
+        self.exchange_with_timeout(RPC_TIMEOUT, write)
+    }
+
+    fn exchange_with_timeout(
+        &mut self,
+        timeout: Duration,
+        write: impl FnOnce(&mut UnixStream, Option<&str>, u64) -> io::Result<()>,
+    ) -> io::Result<Value> {
         if self.broken {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -148,7 +159,7 @@ impl Session {
         let result = (|| {
             let old_read = self.reader.get_ref().read_timeout()?;
             let old_write = self.reader.get_ref().write_timeout()?;
-            let timeout = Some(Duration::from_secs(15));
+            let timeout = Some(timeout);
             self.reader.get_ref().set_read_timeout(timeout)?;
             self.reader.get_ref().set_write_timeout(timeout)?;
             write(self.reader.get_mut(), self.account.as_deref(), id)?;
@@ -172,9 +183,36 @@ impl Session {
     }
 
     fn send(&mut self, outgoing: &OutgoingMessage) -> io::Result<()> {
-        let response =
-            self.exchange(|writer, account, id| write_signal_reply(writer, account, outgoing, id))?;
-        validate_send_response(&response)
+        let response = self.exchange_with_timeout(
+            send_timeout(&outgoing.attachments),
+            |writer, account, id| write_signal_reply(writer, account, outgoing, id),
+        )?;
+        validate_send_response(&response)?;
+        for part in &outgoing.followups {
+            let response = self.exchange_with_timeout(
+                send_timeout(&part.attachments),
+                |writer, account, id| {
+                    write_signal_part(
+                        writer,
+                        account,
+                        &outgoing.destination,
+                        &part.text,
+                        &part.attachments,
+                        id,
+                    )
+                },
+            )?;
+            validate_send_response(&response)?;
+        }
+        Ok(())
+    }
+}
+
+fn send_timeout(attachments: &[String]) -> Duration {
+    if attachments.is_empty() {
+        RPC_TIMEOUT
+    } else {
+        ATTACHMENT_TIMEOUT
     }
 }
 
@@ -201,6 +239,8 @@ impl AuthorizationTransport for Session {
         self.send(&OutgoingMessage {
             destination: Destination::Direct(uuid.to_owned()),
             text: text.to_owned(),
+            attachments: Vec::new(),
+            followups: Vec::new(),
         })
     }
 }

@@ -2,6 +2,7 @@ use super::authorization::identity;
 use super::cooldown::MAX_QUESTION_BYTES;
 use super::store::STATE_APPLICATION_ID;
 use super::*;
+use crate::bot::Destination;
 use crate::profile::Profile;
 use rusqlite::{Connection, params};
 use std::time::Instant;
@@ -28,6 +29,7 @@ fn message(text: &str, uuid: Option<&str>, phone: Option<&str>, group: bool) -> 
         text: text.into(),
         group_id: group.then(|| "test-group".into()),
         mentions: Vec::new(),
+        has_attachments: false,
     }
 }
 
@@ -703,4 +705,63 @@ fn sessions_expire_without_extending_on_reads() {
     assert_eq!(sessions.get(&key, now + Duration::from_secs(299)), Some(0));
     assert_eq!(sessions.get(&key, now + Duration::from_secs(300)), None);
     assert!(!sessions.close(&key));
+}
+
+#[test]
+fn attachment_input_is_rejected_before_commands_and_cooldown() {
+    let profile = menu_profile();
+    let mut security = security(Some(ADMIN), 10);
+    for text in ["", "/auth add invalid", "What is SF 91?", "/shopmenu", "1"] {
+        let mut incoming = message(text, Some(ADMIN), None, false);
+        incoming.has_attachments = true;
+        let reply = security.handle(
+            &incoming,
+            &profile,
+            None,
+            &mut MockTransport::default(),
+            |_, _| panic!("attachment must not invoke RAG"),
+        );
+        assert_eq!(reply.text, crate::bot::ATTACHMENT_UNSUPPORTED);
+        assert!(reply.attachments.is_empty());
+        assert!(reply.followups.is_empty());
+    }
+    assert!(security.cooldown.recent.is_empty());
+    assert!(menu_message(&mut security, &profile, "1", ADMIN, false).contains("complete question"));
+}
+
+#[test]
+fn multipart_commands_and_menu_options_preserve_access_checks() {
+    let profile = menu_profile();
+    let mut security = security(Some(ADMIN), 10);
+    let send = |security: &mut Security, text: &str, user: &str, group: bool| {
+        security.handle(
+            &message(text, Some(user), None, group),
+            &profile,
+            None,
+            &mut MockTransport::default(),
+            |_, _| panic!("multipart must not invoke RAG"),
+        )
+    };
+    let denied = send(&mut security, "/attachment-demo", USER, false);
+    assert!(denied.text.contains("requires authorized"));
+    assert!(denied.attachments.is_empty() && denied.followups.is_empty());
+    send(&mut security, "/shopmenu", USER, false);
+    let denied = send(&mut security, "3", USER, false);
+    assert!(denied.text.contains("requires authorized"));
+    assert!(denied.attachments.is_empty() && denied.followups.is_empty());
+    let denied = send(&mut security, "/attachment-demo", ADMIN, true);
+    assert!(denied.text.contains("directly"));
+    assert!(denied.attachments.is_empty() && denied.followups.is_empty());
+    for text in ["/attachment-demo", "3"] {
+        send(&mut security, "/shopmenu", ADMIN, false);
+        let reply = send(&mut security, text, ADMIN, false);
+        assert!(reply.text.contains("Two sample files"));
+        assert!(reply.attachments.is_empty());
+        assert_eq!(reply.followups.len(), 2);
+        assert!(reply.followups[0].text.contains("sample text file"));
+        assert!(reply.followups[0].attachments[0].ends_with("sample.txt"));
+        assert!(reply.followups[1].text.is_empty());
+        assert!(reply.followups[1].attachments[0].ends_with("sample.png"));
+    }
+    assert!(security.cooldown.recent.is_empty());
 }
