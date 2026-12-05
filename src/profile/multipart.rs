@@ -59,18 +59,21 @@ pub(super) fn load_parts(
             let attachments = part
                 .attachments
                 .iter()
-                .map(|file| {
-                    let path = confined_path(root, file)?;
-                    let metadata = fs::metadata(&path)?;
-                    if metadata.len() == 0 || metadata.len() > MAX_ATTACHMENT_BYTES {
-                        return Err(invalid("Attachment must be nonempty and at most 10 MiB"));
-                    }
-                    path.to_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| invalid("Attachment path must be UTF-8"))
-                })
+                .map(|file| attachment_path(root, file))
                 .collect::<io::Result<Vec<_>>>()?;
             Ok(ReplyPart { text, attachments })
         })
         .collect()
+}
+
+/// Shared profile attachment validation; also used by directory records.
+pub(super) fn attachment_path(root: &Path, file: &str) -> io::Result<String> {
+    let path = confined_path(root, file)?;
+    let metadata = fs::metadata(&path)?;
+    if metadata.len() == 0 || metadata.len() > MAX_ATTACHMENT_BYTES {
+        return Err(invalid("Attachment must be nonempty and at most 10 MiB"));
+    }
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("Attachment path must be UTF-8"))
 }

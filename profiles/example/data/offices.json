@@ -1,0 +1,18 @@
+[
+  {
+    "office_id": "reception",
+    "title": "Sample Reception",
+    "category": "services",
+    "telephone": "2025550105",
+    "hours": "Weekdays 0800-1600",
+    "services": "Administrative assistance"
+  },
+  {
+    "office_id": "records",
+    "title": "Sample Records",
+    "category": "services",
+    "telephone": "2025550106",
+    "hours": "By appointment",
+    "services": "Approved records requests"
+  }
+]

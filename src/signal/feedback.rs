@@ -1,4 +1,4 @@
-//! Feedback for accepted document questions.
+//! Feedback for document questions and outgoing attachments.
 use super::{protocol::validate_send_response, socket::Session};
 use crate::bot::IncomingMessage;
 use serde_json::{Value, json};
@@ -6,12 +6,6 @@ use std::{io::Write, sync::mpsc, thread, time::Duration};
 
 const REFRESH: Duration = Duration::from_secs(10);
 const SEARCHING: &str = "\u{1f50d}";
-const COMPLETE: &str = "\u{2705}";
-
-pub(super) struct Outcome {
-    success: bool,
-    reacted: bool,
-}
 
 fn destination(message: &IncomingMessage) -> Value {
     match &message.group_id {
@@ -55,7 +49,7 @@ impl Session {
         result.is_ok()
     }
 
-    fn typing(&mut self, message: &IncomingMessage, stop: bool) -> bool {
+    pub(super) fn typing(&mut self, message: &IncomingMessage, stop: bool) -> bool {
         let mut params = destination(message);
         params["stop"] = json!(stop);
         self.feedback_request("sendTyping", params)
@@ -69,7 +63,7 @@ impl Session {
     pub(crate) fn with_feedback<T>(
         &mut self,
         message: &IncomingMessage,
-        answer: impl FnOnce() -> (T, bool),
+        answer: impl FnOnce() -> T,
     ) -> T {
         self.with_feedback_interval(message, REFRESH, answer)
     }
@@ -78,9 +72,9 @@ impl Session {
         &mut self,
         message: &IncomingMessage,
         refresh: Duration,
-        answer: impl FnOnce() -> (T, bool),
+        answer: impl FnOnce() -> T,
     ) -> T {
-        let (result, success, reacted) = thread::scope(|scope| {
+        let (result, reacted) = thread::scope(|scope| {
             let (done, wait) = mpsc::channel::<()>();
             let session = &mut *self;
             let worker = scope.spawn(move || {
@@ -96,25 +90,18 @@ impl Session {
                 }
                 reacted
             });
-            let (result, success) = answer();
+            let result = answer();
             drop(done);
             let reacted = worker.join().unwrap_or(false);
-            (result, success, reacted)
+            (result, reacted)
         });
-        self.feedback = Some(Outcome { success, reacted });
+        self.search_reacted = reacted;
         result
     }
 
-    pub(super) fn finish_feedback(&mut self, message: &IncomingMessage, acknowledged: bool) {
-        if let Some(outcome) = self.feedback.take() {
-            if acknowledged && outcome.success {
-                // Signal replaces previous reaction to the same message.
-                if !self.reaction(message, COMPLETE, false) && outcome.reacted {
-                    self.reaction(message, SEARCHING, true);
-                }
-            } else if outcome.reacted {
-                self.reaction(message, SEARCHING, true);
-            }
+    pub(super) fn finish_feedback(&mut self, message: &IncomingMessage) {
+        if std::mem::take(&mut self.search_reacted) && !self.is_broken() {
+            self.reaction(message, SEARCHING, true);
         }
     }
 }

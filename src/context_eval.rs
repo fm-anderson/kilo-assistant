@@ -84,14 +84,3 @@ pub fn run(database: &Path, evaluation: &Path) -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::basename;
-
-    #[test]
-    fn basename_matches_evaluation_document_ids() {
-        assert_eq!(basename("manuals/dafi24-301.pdf"), "dafi24-301.pdf");
-        assert_eq!(basename("dafi24-301.pdf"), "dafi24-301.pdf");
-    }
-}

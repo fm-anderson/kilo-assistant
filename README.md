@@ -1,1 +1,3 @@
-# signal-knowledge-bot
+# KILO Assistant
+
+## Knowledge Interface for Local Operations

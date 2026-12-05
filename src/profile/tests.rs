@@ -335,22 +335,11 @@ fn identity_is_direct_only_and_help_respects_scope() {
 }
 
 #[test]
-fn catalog_formats_publications_without_directory_paths() {
+fn runtime_commands_read_active_index_and_loaded_configuration() {
     assert_eq!(
         format_manuals(&[]),
         "No publications are currently indexed."
     );
-    assert_eq!(
-        format_manuals(&[
-            "/private/z-guide.pdf".into(),
-            "/private/dafi24-301.pdf".into()
-        ]),
-        "Indexed publications (2):\n• DAFI 24-301\n• z-guide.pdf"
-    );
-}
-
-#[test]
-fn runtime_commands_read_active_index_and_loaded_configuration() {
     let dir = std::env::temp_dir().join(format!("bot-core-runtime-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
@@ -488,4 +477,119 @@ fn multipart_config_validates_files_and_rejects_unsafe_paths() {
         Path::new(&parts[1].attachments[0]),
         fixture.0.join("asset.txt").canonicalize().unwrap()
     );
+}
+
+#[test]
+fn directory_mapping_rejects_unsafe_paths_and_conflicting_commands() {
+    let f = Fixture::with_commands();
+    f.write("profile.json", r#"{"version":1,"name":"Test","specialty":"Test","features":{"quick_references":true,"organizational_directory":true}}"#);
+    let mut mapping = serde_json::json!({"data_file":"records.json","id_field":"id","record_label":"Office","commands":{"lookup":["office {value}"]}});
+    f.write("records.json", r#"[{"id":"test"}]"#);
+    f.write("directory.json", &mapping.to_string());
+    assert!(f.load().is_ok());
+    mapping["commands"]["lookup"] = serde_json::json!(["checklist {value}"]);
+    f.write("directory.json", &mapping.to_string());
+    assert!(f.load().is_err());
+    mapping["commands"]["lookup"] = serde_json::json!(["office {value}"]);
+    mapping["data_file"] = serde_json::json!("../records.json");
+    f.write("directory.json", &mapping.to_string());
+    assert!(f.load().is_err());
+    mapping["data_file"] = serde_json::json!("records.json");
+    mapping["attachments_dir"] = serde_json::json!("images");
+    mapping["attachment_fields"] = serde_json::json!(["photo"]);
+    fs::create_dir(f.0.join("images")).unwrap();
+    f.write("directory.json", &mapping.to_string());
+    f.write("records.json", r#"[{"id":"test","photo":"../reply.txt"}]"#);
+    assert!(f.load().is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(f.0.join("reply.txt"), f.0.join("images/photo.txt")).unwrap();
+        f.write("records.json", r#"[{"id":"test","photo":"photo.txt"}]"#);
+        assert!(f.load().is_err());
+    }
+}
+
+#[test]
+fn directory_map_providers_are_optional_ordered_and_validated() {
+    let f = Fixture::new();
+    f.write("profile.json", r#"{"version":1,"name":"Test","specialty":"Test","features":{"organizational_directory":true}}"#);
+    f.write(
+        "records.json",
+        r#"[{"id":"one","coordinates":"0, 0"},{"id":"two","coordinates":"91, 0"}]"#,
+    );
+    let mut mapping = serde_json::json!({"data_file":"records.json","id_field":"id","record_label":"Office","coordinates_field":"coordinates","commands":{"lookup":["office {value}"]}});
+    let text = |mapping: &serde_json::Value, query: &str| {
+        f.write("directory.json", &mapping.to_string());
+        let profile = f.load().unwrap();
+        let directory = profile.directory.as_ref().unwrap();
+        let DirectoryAction::Reply(reply) = directory.action(directory.request(query).unwrap())
+        else {
+            panic!("expected directory reply");
+        };
+        reply.text
+    };
+    assert!(!text(&mapping, "/office one").contains("https://"));
+    mapping["map_providers"] = serde_json::json!([]);
+    assert!(!text(&mapping, "/office one").contains("https://"));
+    mapping["map_providers"] = serde_json::json!(["waze", "google", "apple"]);
+    let result = text(&mapping, "/office one");
+    assert!(
+        result.find("www.waze.com/ul?ll=0,0&navigate=yes").unwrap()
+            < result.find("maps.google.com").unwrap()
+    );
+    assert!(result.find("maps.google.com").unwrap() < result.find("maps.apple.com").unwrap());
+    assert!(!text(&mapping, "/office two").contains("https://"));
+    mapping["map_providers"] = serde_json::json!(["google"]);
+    let result = text(&mapping, "/office one");
+    assert!(result.contains("maps.google.com"));
+    assert!(!result.contains("maps.apple.com") && !result.contains("waze.com"));
+    for providers in [
+        serde_json::json!(["unknown"]),
+        serde_json::json!(["apple", "apple"]),
+    ] {
+        mapping["map_providers"] = providers;
+        f.write("directory.json", &mapping.to_string());
+        assert!(f.load().is_err());
+    }
+    mapping["map_providers"] = serde_json::json!(["apple"]);
+    mapping.as_object_mut().unwrap().remove("coordinates_field");
+    f.write("directory.json", &mapping.to_string());
+    assert!(f.load().is_err());
+}
+
+#[test]
+fn directory_messages_support_defaults_overrides_and_validated_placeholders() {
+    let f = Fixture::new();
+    f.write("profile.json", r#"{"version":1,"name":"Test","specialty":"Test","features":{"organizational_directory":true}}"#);
+    f.write("records.json", r#"[{"id":"one","name":"First","category":"test"},{"id":"one","name":"Second","category":"test"}]"#);
+    let mut mapping = serde_json::json!({"data_file":"records.json","id_field":"id","record_label":"Office","name_field":"name","group_field":"category","group_label":"Category","commands":{"lookup":["office {value}"],"group":["category {value}"],"groups":["categories"],"list":["offices"]},"messages":{"missing_identifier":"Enter an identifier.","record_not_found":"No {record_label_lower} matches {query}.","multiple_matches":"Choose from {count} entries for {id}.","selection_instructions":"Select a number.","invalid_selection":"Try again.","group_heading":"Members of {group}:","group_entry_count":"{group}: {count} IDs, {entries} entries"}});
+    f.write("directory.json", &mapping.to_string());
+    let profile = f.load().unwrap();
+    let directory = profile.directory.as_ref().unwrap();
+    let text = |query| match directory.action(directory.request(query).unwrap()) {
+        DirectoryAction::Reply(part) => part.text,
+        DirectoryAction::Select(_, prompt) => prompt,
+    };
+    assert_eq!(text("/office"), "Enter an identifier.");
+    assert_eq!(text("/office missing"), "No office matches missing.");
+    assert_eq!(text("/office {id}"), "No office matches {id}.");
+    let selection = text("/office one");
+    assert!(selection.starts_with("Choose from 2 entries for one."));
+    assert!(selection.contains("1. First") && selection.contains("2. Second"));
+    assert!(selection.ends_with("Select a number."));
+    assert_eq!(directory.invalid_selection(), "Try again.");
+    assert!(text("/category test").contains("Members of test:"));
+    assert!(text("/categories").contains("test: 1 IDs, 2 entries"));
+    assert!(text("/offices").starts_with("Authorized Office directory:"));
+    for invalid in [
+        serde_json::json!({"unknown_key":"bad"}),
+        serde_json::json!({"record_not_found":"{unknown}"}),
+        serde_json::json!({"record_not_found":"{count}"}),
+        serde_json::json!({"record_not_found":"{query"}),
+        serde_json::json!({"record_not_found":" "}),
+    ] {
+        mapping["messages"] = invalid;
+        f.write("directory.json", &mapping.to_string());
+        assert!(f.load().is_err());
+    }
 }

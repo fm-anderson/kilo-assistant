@@ -51,7 +51,7 @@ Set the bot's name and specialty, and enable the desired features. Feature switc
 
 ### commands.json
 
-Required when any feature is enabled.
+Required when quick references, conversational responses, or interactive menus are enabled. Directory-only profiles do not need this file.
 
 ```json
 [
@@ -94,7 +94,7 @@ Contact your designated shop representative through approved channels.
 
 Configured responses are sent without using the LLM. Review static responses against current authorized publications and local policy before enabling them.
 
-A `direct` scope limits a command to direct messages. Use `"access": "authorized"` to restrict it to authorized users and administrators.
+A `direct` scope always limits a command to direct messages. Use `"access": "authorized"` for individually authorized users and administrators in private chats. With `"scope": "any"`, the same command is also available in explicitly authorized groups.
 
 ### Multipart Replies and Attachments
 
@@ -160,12 +160,110 @@ Send commands or document questions directly to the bot. In groups, use a native
 
 Commands are case-insensitive and the leading slash is optional. Unrecognized questions must contain at least three words.
 
+## Organizational Directory
+
+Optional deterministic directory lookups work with existing JSON files; no document ingestion or LLM calls are involved. Every directory lookup and selection requires either individual authorization in a direct Signal chat or an explicitly authorized Signal group. Other groups cannot access directory records, even when the sender is an administrator.
+
+Enable the feature in the existing `profile.json` (preserve the other features):
+
+```json
+"organizational_directory": true
+```
+
+Place `directory.json` in the profile root. The following minimal example maps a JSON array of office records:
+
+```json
+{
+  "data_file": "data/offices.json",
+  "id_field": "office_id",
+  "record_label": "Office",
+  "name_field": "title",
+  "group_field": "category",
+  "group_label": "Category",
+  "map_providers": [],
+  "messages": {"record_not_found": "No office matches {query}."},
+  "display_fields": [
+    {"field": "telephone", "label": "Phone", "phone": true},
+    {"field": "hours", "label": "Hours"}
+  ],
+  "commands": {
+    "lookup": ["office {value}"],
+    "group": ["category {value}"],
+    "groups": ["categories"],
+    "grouped": ["offices by category"],
+    "reverse": ["category-for {value}"],
+    "list": ["offices"]
+  }
+}
+```
+
+A data record could be `{"office_id":"reception","title":"Sample Reception","category":"services","telephone":"2025550105","hours":"Weekdays"}`. Field names in the mapping refer to the existing JSON keys. IDs may be strings or numbers; repeated IDs produce a selection menu. The directory uses the same five-minute per-user/per-conversation session store as configured menus. A recognized new command replaces the session; `/cancel` closes it. Access is checked again when selecting an entry. Invalid selections remain local until a valid selection, cancellation or expiry.
+
+| Mapping | Purpose |
+| --- | --- |
+| `data_file`, `id_field`, `record_label` | Required record source, identifier and display label. |
+| `name_field`, `description_field` | Optional names and descriptions for menus and lists. |
+| `display_fields` | Ordered fields; optional `label`, `aliases` (alternate JSON keys), and `phone` formatting. Omit the label for an unlabeled note. |
+| `group_field`, `group_label` | Optional grouping; provide both if using group commands. |
+| `coordinates_field` | Optional `latitude, longitude` field for map links. |
+| `map_providers` | Ordered list of `apple`, `google`, `waze`. Omit or use `[]` to disable links. Enabled providers require `coordinates_field`. |
+| `messages` | Optional directory response overrides; see below. |
+| `attachments_dir`, `attachment_fields` | Optional directory and up to four filename fields. |
+| `numeric_ids`, `numeric_groups` | Require numeric command arguments when enabled; permit compact numeric aliases. |
+| `bare_numeric_lookup` | Optional numeric ID lookup without a command; requires `numeric_ids`. Active menu selections take precedence. |
+| `commands` | Required `lookup` patterns; optional group lookup, group overview, grouped listing, reverse lookup and full listing. |
+
+Commands match case-insensitively with an optional leading slash. Lookup, group and reverse patterns contain one `{value}` placeholder; other commands are exact phrases. The first pattern in each list is shown in help. Examples of compact numeric patterns: `b {value}`, `b{value}`. Add explicit natural-language templates when needed; arbitrary paraphrases are not interpreted by the directory. Use configured directory commands for private lookups rather than submitting sensitive information as document questions.
+
+Data and attachments must reside inside the active profile. Missing optional values (`null`, `N/A`, `NONE`, `NULL`, empty strings) are omitted. Missing optional images are skipped; unsafe paths, escaping symlinks and oversized attachments fail startup. Images are deduplicated by resolved path; numeric filename suffix variations such as `_01.jpg` and `-01.jpg` are supported. Attachments use the existing 10 MiB limit. Directory JSON is limited to 10 MiB and 10,000 records; selection menus are limited to 20 entries. Restart the bot after changing directory data or mappings.
+
+### Map Links and Messages
+
+To enable maps, set `coordinates_field` to your existing coordinate key and choose the providers in the desired order:
+
+```json
+"coordinates_field": "coordinates",
+"map_providers": ["apple", "google", "waze"]
+```
+
+Apple and Google use satellite map links; Waze uses a navigation link. Invalid or missing coordinates produce no links. No map API calls or credentials are required. Opening a link may share the coordinates with the chosen provider.
+
+Override only the directory messages you want to change:
+
+```json
+"messages": {
+  "missing_identifier": "Enter an office identifier.",
+  "record_not_found": "No office matches {query}.",
+  "multiple_matches": "Choose from {count} entries for {id}.",
+  "selection_instructions": "Reply with a number or office name, or /cancel."
+}
+```
+
+All messages support `{record_label}`, `{record_label_lower}`, and `{group_label}`. Additional placeholders depend on the message:
+
+| Message keys | Additional placeholders |
+| --- | --- |
+| `missing_identifier`, `record_not_found`, `reverse_not_found`, `groups_not_found` | `{query}` |
+| `too_many_matches` | `{query}`, `{count}` |
+| `multiple_matches` | `{id}`, `{query}`, `{count}` |
+| `reverse_heading` | `{id}`, `{query}` |
+| `group_heading` | `{group}` |
+| `group_count`, `group_entry_count` | `{group}`, `{count}`, `{entries}` |
+| `selection_instructions`, `invalid_selection`, `not_assigned`, `groups_heading`, `list_heading`, `empty_directory` | None |
+
+Unknown keys or unsupported placeholders fail startup. Omitted messages keep their defaults. Authorization and session-capacity errors are system messages and are not configurable here.
+
+### Try the Example
+
+The single `profiles/example` profile includes fictional office records, existing quick references, menus, and attachment examples. With an authorized test account, try `/office reception`, `/offices`, `/category services`, and `/categories`. Copy the example to your own private profile and replace its records and mappings with approved information. Keep directory data and images out of Git and out of the indexed manuals.
+
 ## Authorization and Rate Limits
 
 Optional `.env` settings:
 
 ```dotenv
 SIGNAL_ADMIN_NUMBERS=+15550000001
+# SIGNAL_AUTHORIZED_GROUPS=your-signal-group-id
 SIGNAL_QUESTION_COOLDOWN_SECS=10
 BOT_STATE_DB=bot.db
 ```
@@ -173,6 +271,7 @@ BOT_STATE_DB=bot.db
 | Setting | Default | Description |
 | --- | --- | --- |
 | `SIGNAL_ADMIN_NUMBERS` | Unset | Comma-separated international phone numbers or Signal UUIDs. Omit to disable administration; do not leave empty. |
+| `SIGNAL_AUTHORIZED_GROUPS` | Unset | Comma-separated, case-sensitive Signal group IDs. Omit to disable trusted group access; do not leave empty. |
 | `SIGNAL_QUESTION_COOLDOWN_SECS` | `10` | Seconds between document questions per user (0–3600; 0 disables cooldown). |
 | `BOT_STATE_DB` | `bot.db` | Persistent authorization database. |
 
@@ -202,7 +301,19 @@ New authorized users receive a welcome message. Updating an existing user does n
 
 Administrators are configured in `.env`, not through authorization commands. Explicit administrator UUIDs are preferable for long-term use because phone numbers can be reassigned.
 
-Document questions and core commands remain public, subject to conversation restrictions. Profile commands can require authorization.
+### Authorized Groups
+
+Copy the exact group IDs from your Signal daemon (not the group names) into `SIGNAL_AUTHORIZED_GROUPS`, separated by commas. Restart the bot to apply changes. The allowlist is local configuration; it does not modify Signal group membership or individual authorization grants.
+
+| Conversation | Authorized features |
+| --- | --- |
+| Direct message | Individual authorization required. |
+| Listed group | Available to members within that group, except explicitly direct-only commands. |
+| Other group | Denied, even to individually authorized users and administrators. |
+
+Group members do not gain private-chat authorization, administrator privileges, or cooldown exemptions. All group members can see replies, including people added to a group after it is trusted. Approve the entire group audience before enabling it, and review group membership regularly. `/auth` and `/whoami` remain direct-only. Group activation still applies to commands and selections. Menus and directory selections are isolated by sender and conversation; access is rechecked on selection.
+
+Document questions and public profile commands remain public, subject to conversation restrictions.
 
 ### Question Cooldown
 
@@ -210,7 +321,7 @@ The cooldown applies across direct and group conversations and begins after an a
 
 ## Message Feedback
 
-Document questions show a searching reaction and typing indicator while the bot works. A check mark indicates that the reply was accepted by Signal, not that its content has been independently verified. Local commands and cooldown notices do not show progress feedback.
+Document questions show a searching reaction and typing indicator while the bot works. The searching reaction is removed after the reply attempt, regardless of the answer outcome, when the connection remains available. Replies containing attachments show typing while sending. Text-only local commands and cooldown notices do not show progress feedback.
 
 ## Knowledge Base
 

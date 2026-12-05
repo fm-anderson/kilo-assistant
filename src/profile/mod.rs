@@ -9,6 +9,8 @@ use std::path::{Component, Path};
 mod tests;
 
 mod core;
+mod directory;
+pub(crate) use directory::DirectoryAction;
 mod menu;
 mod multipart;
 use self::core::CoreCommand;
@@ -33,6 +35,7 @@ struct Features {
     quick_references: bool,
     conversational_responses: bool,
     interactive_menus: bool,
+    organizational_directory: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -89,6 +92,7 @@ pub(crate) struct Profile {
     specialty: String,
     commands: Vec<Command>,
     aliases: HashMap<String, usize>,
+    pub(crate) directory: Option<directory::Directory>,
 }
 
 impl Default for Profile {
@@ -98,6 +102,7 @@ impl Default for Profile {
             specialty: "general document support".to_string(),
             commands: Vec::new(),
             aliases: HashMap::new(),
+            directory: None,
         }
     }
 }
@@ -137,6 +142,7 @@ impl Profile {
             specialty: config.specialty,
             commands: Vec::new(),
             aliases: HashMap::new(),
+            directory: None,
         };
         for definition in definitions {
             validate_label("command description", &definition.description)?;
@@ -213,6 +219,9 @@ impl Profile {
             });
         }
         profile.validate_menus()?;
+        if config.features.organizational_directory {
+            profile.directory = Some(directory::Directory::load(&root, &profile)?);
+        }
         Ok(profile)
     }
 
@@ -230,6 +239,12 @@ impl Profile {
                 .filter(|command| command.active)
                 .count()
         );
+        if let Some(directory) = &self.directory {
+            eprintln!(
+                "Organizational directory: enabled | Records: {}",
+                directory.record_count()
+            );
+        }
     }
 
     pub(crate) fn is_help(&self, text: &str) -> bool {
@@ -237,6 +252,10 @@ impl Profile {
     }
 
     fn help(&self, group: bool) -> String {
+        self.help_with_group_access(group, false)
+    }
+
+    pub(crate) fn help_with_group_access(&self, group: bool, trusted_group: bool) -> String {
         let mut lines = vec![
             format!("{} — {}", self.name, self.specialty),
             String::new(),
@@ -246,6 +265,7 @@ impl Profile {
             if command.active
                 && command.config.kind != Kind::Conversation
                 && (!group || command.config.scope == Scope::Any)
+                && (!group || trusted_group || command.config.access == Access::Public)
             {
                 lines.push(format!(
                     "• /{} — {}",
@@ -254,6 +274,11 @@ impl Profile {
             }
         }
         lines.extend(CoreCommand::help_lines(group));
+        if (!group || trusted_group)
+            && let Some(directory) = &self.directory
+        {
+            lines.extend(directory.help_lines());
+        }
         lines.push("\nAsk a document question in plain English.".to_string());
         lines.join("\n")
     }
@@ -287,6 +312,15 @@ impl Profile {
                     "Interactive menus are available in live Signal mode.".into()
                 }
             });
+        }
+        if self
+            .directory
+            .as_ref()
+            .is_some_and(|d| d.request(text).is_some() || d.bare_request(text).is_some())
+        {
+            return Some(
+                "Directory lookup requires authorized access in live Signal messages.".into(),
+            );
         }
         if text.trim_start().starts_with('/') {
             return Some("Unknown command. Use /help for available commands.".to_string());

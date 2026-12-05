@@ -1,19 +1,7 @@
 use super::{StructuredGenerator, generate_summary, parse_summary_value, section_excerpt};
 use crate::document_map::{Section, build_outline};
 use serde_json::Value;
-use std::error::Error;
 use std::io;
-
-fn parse_agy_summary(bytes: &[u8], min_words: usize) -> Result<String, Box<dyn Error>> {
-    let envelope: Value = serde_json::from_slice(bytes)?;
-    if envelope.get("status").and_then(Value::as_str) != Some("SUCCESS") {
-        return Err(io::Error::other("agy returned a non-success response").into());
-    }
-    let value = envelope
-        .get("structured_output")
-        .ok_or_else(|| io::Error::other("agy response missing structured_output"))?;
-    parse_summary_value(value, min_words)
-}
 
 #[test]
 fn cache_checks_use_the_same_signature_and_section_version() {
@@ -97,20 +85,6 @@ fn navigation_summaries_validate_provider_independently() {
 }
 
 #[test]
-fn rejects_unstructured_or_short_summaries() {
-    let valid = br#"{"status":"SUCCESS","structured_output":{"summary":"This section explains vehicle maintenance procedures and assigns responsibilities to the appropriate personnel for inspecting government vehicles and reporting equipment defects."}}"#;
-    assert!(parse_agy_summary(valid, 15).is_ok());
-    assert!(parse_agy_summary(br#"{"status":"SUCCESS","structured_output":{}}"#, 15).is_err());
-    assert!(
-        parse_agy_summary(
-            br#"{"status":"SUCCESS","structured_output":{"summary":"Brief"}}"#,
-            15
-        )
-        .is_err()
-    );
-}
-
-#[test]
 fn same_page_sections_do_not_leak_into_each_other() {
     let pages = vec![
         (13, "CHAPTER 1\n1.1. Overview. Start of overview.\n1.2. Objective. Objectives are defined here.\n1.3. Principles. Important principles.".into()),
@@ -139,9 +113,8 @@ fn rejects_meta_responses_and_incomplete_summaries() {
         "Provided a plain prose summary (58 words) describing the responsibilities and procedures covered in Section 1.13 according to the specified constraints.",
         "This section covers vehicle management responsibilities and operational procedures, including inspection standards, reporting responsibilities, and fleet accountability, as described in the...",
     ] {
-        let data =
-            serde_json::json!({ "status": "SUCCESS", "structured_output": { "summary": summary } });
-        assert!(parse_agy_summary(data.to_string().as_bytes(), 15).is_err());
+        let data = serde_json::json!({ "summary": summary });
+        assert!(parse_summary_value(&data, 15).is_err());
     }
 }
 

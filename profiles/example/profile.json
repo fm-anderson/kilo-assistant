@@ -5,6 +5,7 @@
   "features": {
     "quick_references": true,
     "conversational_responses": false,
-    "interactive_menus": true
+    "interactive_menus": true,
+    "organizational_directory": true
   }
 }

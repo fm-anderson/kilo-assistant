@@ -199,26 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn three_word_questions_reach_answering() {
-        let incoming = IncomingMessage {
-            sender: "test-user".to_string(),
-            timestamp: None,
-            sender_uuid: None,
-            sender_phone: None,
-            text: "  What is OLVIMS?  ".to_string(),
-            group_id: None,
-            mentions: Vec::new(),
-            has_attachments: false,
-        };
-
-        let reply = handle_message_with_answer(&incoming, |question| {
-            assert_eq!(question, "What is OLVIMS?");
-            Ok("Answer from supplied sources.".to_string())
-        });
-        assert_eq!(reply.text, "Answer from supplied sources.");
-    }
-
-    #[test]
     fn questions_use_answer_callback_and_preserve_destination() {
         for group_id in [None, Some("group-abc".to_string())] {
             let incoming = IncomingMessage {
@@ -226,14 +206,14 @@ mod tests {
                 timestamp: None,
                 sender_uuid: None,
                 sender_phone: None,
-                text: "  What is SF 91?  ".to_string(),
+                text: "  What is OLVIMS?  ".to_string(),
                 group_id,
                 mentions: Vec::new(),
                 has_attachments: false,
             };
 
             let reply = handle_message_with_answer(&incoming, |question| {
-                assert_eq!(question, "What is SF 91?");
+                assert_eq!(question, "What is OLVIMS?");
                 Ok("Answer from supplied sources.".to_string())
             });
 

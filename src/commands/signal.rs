@@ -67,10 +67,7 @@ pub(crate) fn socket_client(args: &[String]) {
                         "Retrieval and answer stage: {:.2}s",
                         started.elapsed().as_secs_f64()
                     );
-                    let success = result
-                        .as_ref()
-                        .is_ok_and(|answer| !answer.text.trim().is_empty());
-                    (result, success)
+                    result
                 });
                 match answer {
                     Ok(answer) => Ok(answer.text),

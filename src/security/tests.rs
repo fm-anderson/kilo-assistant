@@ -697,12 +697,15 @@ fn menu_access_is_rechecked_after_revocation_and_direct_invocation_is_protected(
 
 #[test]
 fn sessions_expire_without_extending_on_reads() {
-    use super::sessions::Sessions;
+    use super::sessions::{Session, Sessions};
     let mut sessions = Sessions::default();
     let key = Sessions::key(&message("shopmenu", Some(USER), None, false)).unwrap();
     let now = Instant::now();
-    assert!(sessions.open(key.clone(), 0, now));
-    assert_eq!(sessions.get(&key, now + Duration::from_secs(299)), Some(0));
+    assert!(sessions.open(key.clone(), Session::Menu(0), now));
+    assert_eq!(
+        sessions.get(&key, now + Duration::from_secs(299)),
+        Some(Session::Menu(0))
+    );
     assert_eq!(sessions.get(&key, now + Duration::from_secs(300)), None);
     assert!(!sessions.close(&key));
 }
@@ -763,5 +766,137 @@ fn multipart_commands_and_menu_options_preserve_access_checks() {
         assert!(reply.followups[1].text.is_empty());
         assert!(reply.followups[1].attachments[0].ends_with("sample.png"));
     }
+    assert!(security.cooldown.recent.is_empty());
+}
+
+#[test]
+fn directory_lookup_and_grouping_stay_local_and_require_access() {
+    let profile = menu_profile();
+    let mut security = security(Some(ADMIN), 10);
+    for query in [
+        "/office reception",
+        "/offices",
+        "/categories",
+        "/category services",
+    ] {
+        assert!(
+            menu_message(&mut security, &profile, query, USER, false)
+                .contains("requires authorized")
+        );
+        assert!(menu_message(&mut security, &profile, query, ADMIN, true).contains("directly"));
+    }
+    let office = menu_message(&mut security, &profile, "/office reception", ADMIN, false);
+    assert!(office.contains("Sample Reception"));
+    assert!(office.contains("(202) 555-0105"));
+    assert!(office.contains("Hours: Weekdays 0800-1600"));
+    assert!(
+        menu_message(&mut security, &profile, "/category services", ADMIN, false)
+            .contains("Sample Records")
+    );
+    assert!(
+        menu_message(&mut security, &profile, "/categories", ADMIN, false).contains("services")
+    );
+    assert!(
+        menu_message(&mut security, &profile, "/office missing", ADMIN, false)
+            .contains("No office matches missing")
+    );
+    assert!(security.cooldown.recent.is_empty());
+}
+
+const TRUSTED_GROUP: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const OTHER_GROUP: &str = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+#[test]
+fn trusted_group_ids_are_validated_and_case_sensitive() {
+    assert!(group_set(None).unwrap().is_empty());
+    let ids = group_set(Some(&format!("{TRUSTED_GROUP}, {OTHER_GROUP}"))).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(TRUSTED_GROUP));
+    assert!(!ids.contains(&TRUSTED_GROUP.to_lowercase()));
+    for invalid in [
+        "Family group",
+        "test-group",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAA=",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,",
+    ] {
+        assert!(group_set(Some(invalid)).is_err(), "accepted {invalid}");
+    }
+    assert!(group_set(Some("")).unwrap().is_empty());
+    assert!(group_set(Some("   ")).unwrap().is_empty());
+}
+
+#[test]
+fn trusted_groups_authorize_conversations_without_granting_users_access() {
+    use super::sessions::{Session, Sessions};
+    let profile = menu_profile();
+    let mut security = security(Some(ADMIN), 10);
+    security.authorized_groups = group_set(Some(TRUSTED_GROUP)).unwrap();
+    let send = |security: &mut Security, text: &str, user: &str, group: Option<&str>| {
+        let mut incoming = message(text, Some(user), None, false);
+        incoming.group_id = group.map(str::to_owned);
+        security.handle(
+            &incoming,
+            &profile,
+            None,
+            &mut MockTransport::default(),
+            |_, _| panic!("directory and group commands must stay local"),
+        )
+    };
+    let record = send(
+        &mut security,
+        "/office reception",
+        USER,
+        Some(TRUSTED_GROUP),
+    );
+    assert!(record.text.contains("Sample Reception"));
+    assert_eq!(record.destination, Destination::Group(TRUSTED_GROUP.into()));
+    assert!(
+        send(&mut security, "/office reception", USER, None)
+            .text
+            .contains("requires authorized")
+    );
+    assert!(
+        send(&mut security, "/office reception", ADMIN, Some(OTHER_GROUP))
+            .text
+            .contains("directly")
+    );
+    assert!(
+        send(&mut security, "/auth check", USER, None)
+            .text
+            .contains("Public")
+    );
+    assert!(
+        send(&mut security, "/auth add", ADMIN, Some(TRUSTED_GROUP))
+            .text
+            .contains("directly")
+    );
+    assert!(
+        send(
+            &mut security,
+            "/attachment-demo",
+            ADMIN,
+            Some(TRUSTED_GROUP)
+        )
+        .text
+        .contains("directly")
+    );
+    let help = send(&mut security, "/help", USER, Some(TRUSTED_GROUP)).text;
+    assert!(help.contains("/office <value>"));
+    assert!(!help.contains("/auth") && !help.contains("/whoami"));
+    // Exercise a pending directory selection without requiring duplicate example records.
+    let mut incoming = message("1", Some(USER), None, false);
+    incoming.group_id = Some(TRUSTED_GROUP.into());
+    let key = Sessions::key(&incoming).unwrap();
+    assert!(
+        security
+            .sessions
+            .open(key, Session::Directory(vec![0]), Instant::now())
+    );
+    security.authorized_groups.clear();
+    let denied = send(&mut security, "1", USER, Some(TRUSTED_GROUP));
+    assert!(denied.text.contains("requires authorized"));
+    assert!(denied.attachments.is_empty());
     assert!(security.cooldown.recent.is_empty());
 }

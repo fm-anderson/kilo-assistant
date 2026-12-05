@@ -91,7 +91,7 @@ pub(super) fn run_connection(
         next_id: 1,
         pending: VecDeque::new(),
         broken: false,
-        feedback: None,
+        search_reacted: false,
     };
     let mut first = true;
     loop {
@@ -109,8 +109,17 @@ pub(super) fn run_connection(
         let outgoing = handle(&incoming, &mut session, first)?;
         first = false;
         println!("Processed Signal message");
+        let has_attachments = !outgoing.attachments.is_empty()
+            || outgoing
+                .followups
+                .iter()
+                .any(|part| !part.attachments.is_empty());
+        let typing = has_attachments && session.typing(&incoming, false);
         let sent = session.send(&outgoing);
-        session.finish_feedback(&incoming, sent.is_ok());
+        if typing && !session.broken {
+            session.typing(&incoming, true);
+        }
+        session.finish_feedback(&incoming);
         sent.map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -132,7 +141,7 @@ pub(crate) struct Session {
     next_id: u64,
     pending: VecDeque<IncomingMessage>,
     broken: bool,
-    pub(super) feedback: Option<super::feedback::Outcome>,
+    pub(super) search_reacted: bool,
 }
 
 impl Session {
@@ -141,6 +150,10 @@ impl Session {
         write: impl FnOnce(&mut UnixStream, Option<&str>, u64) -> io::Result<()>,
     ) -> io::Result<Value> {
         self.exchange_with_timeout(RPC_TIMEOUT, write)
+    }
+
+    pub(super) fn is_broken(&self) -> bool {
+        self.broken
     }
 
     fn exchange_with_timeout(

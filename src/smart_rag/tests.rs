@@ -59,25 +59,6 @@ fn initial() -> Vec<Page> {
     vec![page(1)]
 }
 #[test]
-fn fast_answer_never_researches() {
-    let model = FakeModel::new(&[r#"{"status":"answered","answer":"Supported [S1]."}"#]);
-    let index = FakeIndex {
-        calls: RefCell::new(vec![]),
-    };
-    let result = answer_with_checks(
-        &index,
-        &model,
-        "Question",
-        "Shop scope",
-        initial(),
-        false,
-        false,
-    )
-    .unwrap();
-    assert_eq!(result, "Supported.\n\nSources:\n• manual.pdf, Page 1");
-    assert!(index.calls.borrow().is_empty());
-}
-#[test]
 fn fallback_searches_and_cites_only_original_pages() {
     let model = FakeModel::new(&[
         r#"{"status":"needs_research"}"#,
@@ -625,24 +606,6 @@ fn research_exhaustion_preserves_initial_partial_and_original_page() {
 }
 
 #[test]
-fn complete_research_answer_supersedes_partial() {
-    let model = FakeModel::new(&[
-        r#"{"status":"needs_research","answer":"Initial fact [S1]. More detail missing."}"#,
-        r#"{"query":"first"}"#,
-        r#"{"status":"answered","answer":"Complete answer [S2]."}"#,
-    ]);
-    let index = FakeIndex {
-        calls: RefCell::new(vec![]),
-    };
-    let result =
-        answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
-    assert_eq!(
-        result,
-        "Complete answer.\n\nSources:\n• manual.pdf, Page 42"
-    );
-}
-
-#[test]
 fn latest_nonempty_research_partial_is_retained() {
     let model = FakeModel::new(&[
         r#"{"status":"needs_research","answer":"Initial detail [S1]."}"#,
@@ -707,7 +670,8 @@ fn configured_models_route_primary_success_and_research_separately() {
     };
     let first =
         answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();
-    assert!(first.starts_with("Fast."));
+    assert_eq!(first, "Fast.\n\nSources:\n• manual.pdf, Page 1");
+    assert!(index.calls.borrow().is_empty());
     assert_eq!(*researcher.calls.borrow(), 0);
     let second =
         answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();

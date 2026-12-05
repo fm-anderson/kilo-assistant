@@ -182,6 +182,16 @@ fn sends_signal_reply_over_socket() {
         serde_json::json!(["+15550000001"])
     );
     assert!(request["params"].get("groupId").is_none());
+
+    let mut buffer = Vec::new();
+    write_signal_reply(&mut buffer, None, &reply, 7).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+    assert!(request["params"].get("account").is_none());
+    assert_eq!(
+        request["params"]["recipient"],
+        serde_json::json!(["+15550000001"])
+    );
+    assert_eq!(request["params"]["message"], "pong");
 }
 
 #[test]
@@ -227,26 +237,6 @@ fn validates_send_acknowledgments() {
     assert_eq!(message.sender, "+15550000002");
     assert_eq!(message.text, "/help");
     assert!(pending.is_empty());
-}
-
-#[test]
-fn single_account_daemon_omits_account_param() {
-    let reply = OutgoingMessage {
-        destination: Destination::Direct("+15550000001".to_string()),
-        text: "pong".to_string(),
-        attachments: Vec::new(),
-        followups: Vec::new(),
-    };
-    let mut buffer = Vec::new();
-    write_signal_reply(&mut buffer, None, &reply, 7).unwrap();
-    let request: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
-
-    assert!(request["params"].get("account").is_none());
-    assert_eq!(
-        request["params"]["recipient"],
-        serde_json::json!(["+15550000001"])
-    );
-    assert_eq!(request["params"]["message"], "pong");
 }
 
 #[test]
@@ -760,8 +750,8 @@ fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
             methods.push("sendTyping"); // stop
         }
         methods.push("send");
-        if success || !reject_feedback {
-            methods.push("sendReaction"); // completed or remove searching
+        if !reject_feedback {
+            methods.push("sendReaction"); // remove searching
         }
         methods.push("send"); // queued ping, no feedback
         let mut typing_started = false;
@@ -794,11 +784,8 @@ fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
                         writeln!(reader.get_mut(), "{}", notify("ping", 12346, false)).unwrap();
                     } else {
                         assert!(answer_sent);
-                        assert_eq!(
-                            params["emoji"],
-                            if success { "\u{2705}" } else { "\u{1f50d}" }
-                        );
-                        assert_eq!(params["remove"], !success);
+                        assert_eq!(params["emoji"], "\u{1f50d}");
+                        assert_eq!(params["remove"], true);
                     }
                 }
                 "sendTyping" => {
@@ -837,14 +824,11 @@ fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
                 handle_message(incoming)
             } else {
                 let text = session.with_feedback(incoming, || {
-                    (
-                        if success {
-                            "Answer"
-                        } else {
-                            "Technical fallback"
-                        },
-                        success,
-                    )
+                    if success {
+                        "Answer"
+                    } else {
+                        "Technical fallback"
+                    }
                 });
                 OutgoingMessage {
                     destination: incoming.group_id.as_ref().map_or_else(
@@ -865,7 +849,7 @@ fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
 }
 
 #[test]
-fn feedback_completes_after_ack_and_preserves_queued_messages() {
+fn feedback_removes_search_reaction_after_ack_and_preserves_queued_messages() {
     exercise_feedback(true, false, false);
     exercise_feedback(true, false, true);
 }
@@ -949,7 +933,7 @@ fn typing_refreshes_during_answering_and_stops_before_reply() {
                 wait_for_refresh
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap();
-                ("Answer", true)
+                "Answer"
             });
             Ok(OutgoingMessage {
                 destination: Destination::Direct(incoming.sender.clone()),
@@ -1030,20 +1014,38 @@ fn exercise_multipart(reject_second: bool, group: bool) {
         }
         let notification = json!({"method":"receive","params":{"envelope":{"sourceNumber":"+15550000001","dataMessage":data}}});
         writeln!(reader.get_mut(), "{notification}").unwrap();
-        let expected = if reject_second { 2 } else { 4 };
-        for id in 1..=expected {
+        let methods = if reject_second {
+            vec!["start", "send", "send", "stop"]
+        } else {
+            vec!["start", "send", "send", "send", "stop", "send"]
+        };
+        let mut sent = 0;
+        for (index, method) in methods.into_iter().enumerate() {
+            let id = index + 1;
             let mut line = String::new();
             assert_ne!(reader.read_line(&mut line).unwrap(), 0);
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["id"], id);
-            assert_eq!(request["method"], "send");
-            if group && id <= 3 {
+            if group && (sent < 3 || method == "stop") {
                 assert_eq!(request["params"]["groupId"], "group-abc");
                 assert!(request["params"].get("recipient").is_none());
             } else {
                 assert_eq!(request["params"]["recipient"], json!(["+15550000001"]));
             }
-            match id {
+            if method != "send" {
+                assert_eq!(request["method"], "sendTyping");
+                assert_eq!(request["params"]["stop"], method == "stop");
+                writeln!(
+                    reader.get_mut(),
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":id,"result":{}})
+                )
+                .unwrap();
+                continue;
+            }
+            assert_eq!(request["method"], "send");
+            sent += 1;
+            match sent {
                 1 => {
                     assert_eq!(request["params"]["message"], "First");
                     assert!(request["params"].get("attachments").is_none());
@@ -1068,7 +1070,7 @@ fn exercise_multipart(reject_second: bool, group: bool) {
                 4 => assert_eq!(request["params"]["message"], "pong"),
                 _ => unreachable!(),
             }
-            let response = if reject_second && id == 2 {
+            let response = if reject_second && sent == 2 {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Rejected"}})
             } else {
                 json!({"jsonrpc":"2.0","id":id,"result":{}})
