@@ -112,9 +112,9 @@ impl Profile {
         if command.config.kind == Kind::Menu {
             let mut lines = vec![command.config.description.clone(), String::new()];
             for (i, option) in command.config.options.iter().enumerate() {
-                lines.push(format!("{}. {}", i + 1, option.label));
+                lines.push(format!("**{}.** {}", i + 1, option.label));
             }
-            lines.push("\nReply with a number or option name, or /cancel.".into());
+            lines.push("\nReply with a number or **/cancel**.".into());
             return LocalAction::Menu(index, lines.join("\n"));
         }
         if !command.parts.is_empty() {

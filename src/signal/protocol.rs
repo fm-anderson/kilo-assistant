@@ -1,3 +1,4 @@
+use super::formatting::format_text;
 use crate::bot::{Destination, IncomingMessage, Mention, OutgoingMessage};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
@@ -144,7 +145,11 @@ pub(super) fn write_signal_part(
 ) -> io::Result<()> {
     let mut params = serde_json::json!({});
     if !text.is_empty() || attachments.is_empty() {
+        let (text, styles) = format_text(text);
         params["message"] = serde_json::json!(text);
+        if !styles.is_empty() {
+            params["textStyle"] = serde_json::json!(styles);
+        }
     }
     if !attachments.is_empty() {
         params["attachments"] = serde_json::json!(attachments);

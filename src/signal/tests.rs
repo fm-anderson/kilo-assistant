@@ -192,6 +192,7 @@ fn sends_signal_reply_over_socket() {
         serde_json::json!(["+15550000001"])
     );
     assert_eq!(request["params"]["message"], "pong");
+    assert!(request["params"].get("textStyle").is_none());
 }
 
 #[test]
@@ -1048,13 +1049,15 @@ fn exercise_multipart(reject_second: bool, group: bool) {
             match sent {
                 1 => {
                     assert_eq!(request["params"]["message"], "First");
+                    assert_eq!(request["params"]["textStyle"], json!(["0:5:BOLD"]));
                     assert!(request["params"].get("attachments").is_none());
                     // Arrives while the first send is awaiting acknowledgment.
                     let ping = json!({"method":"receive","params":{"envelope":{"sourceNumber":"+15550000001","dataMessage":{"message":"ping"}}}});
                     writeln!(reader.get_mut(), "{ping}").unwrap();
                 }
                 2 => {
-                    assert_eq!(request["params"]["message"], "Caption");
+                    assert_eq!(request["params"]["message"], "🚚 Caption");
+                    assert_eq!(request["params"]["textStyle"], json!(["3:7:ITALIC"]));
                     assert_eq!(
                         request["params"]["attachments"],
                         json!(["/example/sample.txt"])
@@ -1062,6 +1065,7 @@ fn exercise_multipart(reject_second: bool, group: bool) {
                 }
                 3 => {
                     assert!(request["params"].get("message").is_none());
+                    assert!(request["params"].get("textStyle").is_none());
                     assert_eq!(
                         request["params"]["attachments"],
                         json!(["/example/sample.png"])
@@ -1093,11 +1097,11 @@ fn exercise_multipart(reject_second: bool, group: bool) {
             incoming,
             vec![
                 ReplyPart {
-                    text: "First".into(),
+                    text: "**First**".into(),
                     attachments: Vec::new(),
                 },
                 ReplyPart {
-                    text: "Caption".into(),
+                    text: "🚚 *Caption*".into(),
                     attachments: vec!["/example/sample.txt".into()],
                 },
                 ReplyPart {
@@ -1131,4 +1135,43 @@ fn multipart_sends_in_order_and_preserves_pending_messages() {
 #[test]
 fn multipart_stops_on_failed_part_without_replay() {
     exercise_multipart(true, false);
+}
+
+#[test]
+fn formatting_uses_utf16_offsets_and_preserves_line_breaks() {
+    let (text, styles) = super::formatting::format_text(
+        "\u{1f69a} **A\u{1f600}**\n\u{2022} *\u{e9}* ~old~ ~~gone~~ `AF*1800`",
+    );
+    assert_eq!(
+        text,
+        "\u{1f69a} A\u{1f600}\n\u{2022} \u{e9} old gone AF*1800"
+    );
+    assert_eq!(
+        styles,
+        [
+            "3:3:BOLD",
+            "9:1:ITALIC",
+            "11:3:STRIKETHROUGH",
+            "15:4:STRIKETHROUGH",
+            "20:7:MONOSPACE",
+        ]
+    );
+}
+
+#[test]
+fn formatting_preserves_literal_and_unmatched_markers() {
+    for plain in [
+        "",
+        "ordinary response\nhttps://example.com/path",
+        "* List item\n* Another item\n2*3*4\n**unfinished\nheading**\n***literal***\n~~\n`unfinished\nC:\\temp\n",
+    ] {
+        let (text, styles) = super::formatting::format_text(plain);
+        assert_eq!(text, plain);
+        assert!(styles.is_empty());
+    }
+
+    let (text, styles) =
+        super::formatting::format_text(r"\**literal\** and **a \* b** and `*code*`");
+    assert_eq!(text, "**literal** and a * b and *code*");
+    assert_eq!(styles, ["16:5:BOLD", "26:6:MONOSPACE"]);
 }

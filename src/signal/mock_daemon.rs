@@ -10,6 +10,7 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
     let help = profile
         .route("/help", false)
         .expect("core help command must exist");
+    let (help, _) = super::formatting::format_text(&help);
     let listener = UnixListener::bind(path)?;
 
     println!("Mock daemon listening at {}", path.display());
