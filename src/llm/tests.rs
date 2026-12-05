@@ -42,7 +42,7 @@ fn separates_instructions_and_preserves_source_identity_and_text() {
 
     assert_eq!(
         answer,
-        "Supported answer.\n\nSources:\n• policy.pdf, Page 3"
+        "Supported answer.\n\nSources:\n• *policy.pdf*, Page 3"
     );
 
     let requests = model.requests.borrow();
@@ -90,7 +90,7 @@ fn citations_render_in_answer_order_and_invalid_ids_fail() {
 
     assert_eq!(
         answer,
-        "First claim. Another claim. Repeated.\n\nSources:\n• guide.pdf, Page 8\n• policy.pdf, Page 3"
+        "First claim. Another claim. Repeated.\n\nSources:\n• *guide.pdf*, Page 8\n• *policy.pdf*, Page 3"
     );
 
     for invalid in [
@@ -114,7 +114,7 @@ fn citations_render_in_answer_order_and_invalid_ids_fail() {
 
     assert_eq!(
         render_citations("Claim【S1】.", &sources).unwrap(),
-        "Claim.\n\nSources:\n• policy.pdf, Page 3"
+        "Claim.\n\nSources:\n• *policy.pdf*, Page 3"
     );
 
     assert!(render_citations("Claim【S99】.", &sources).is_err());
@@ -205,46 +205,31 @@ fn openrouter_request_separates_roles_and_preserves_input() {
 }
 
 #[test]
-fn openrouter_http_errors_show_selected_details_and_redact_key() {
-    let body = serde_json::json!({
-        "error": {
-            "code": 429,
-            "message": "Capacity exceeded\ncredential=test-secret",
-            "metadata": {
-                "provider_name": "Example provider",
-                "raw": "Raw provider data must not be printed"
+fn openrouter_http_errors_use_local_diagnostics_and_preserve_retry_policy() {
+    let error = super::openrouter::http_error(429, Some("3"));
+    assert_eq!(
+        error.to_string(),
+        "OpenRouter HTTP 429: rate limit or quota exceeded"
+    );
+    assert!(retry::fallback_eligible(&error));
+    let mut delays = Vec::new();
+    let mut attempts = 0;
+    retry::retry_with(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(super::openrouter::http_error(429, Some("3")))
+            } else {
+                Ok(())
             }
-        }
-    });
-
-    let error = super::openrouter::http_error(
-        429,
-        Some("30"),
-        &serde_json::to_vec(&body).unwrap(),
-        "test-secret",
+        },
+        |delay| delays.push(delay),
     )
-    .to_string();
-
-    assert!(error.contains("OpenRouter HTTP 429"));
-    assert!(error.contains("API code: 429"));
-    assert!(error.contains("Capacity exceeded"));
-    assert!(error.contains("[REDACTED]"));
-    assert!(error.contains("Provider: Example provider"));
-    assert!(error.contains("Retry-After: 30"));
-    assert!(!error.contains("test-secret"));
-    assert!(!error.contains("Raw provider data"));
-    assert!(!error.contains('\n'));
-
-    let non_json = super::openrouter::http_error(
-        503,
-        None,
-        b"<html>Unstructured provider response</html>",
-        "test-secret",
-    )
-    .to_string();
-
-    assert!(non_json.contains("OpenRouter HTTP 503"));
-    assert!(!non_json.contains("<html>"));
+    .unwrap();
+    assert_eq!(delays, vec![std::time::Duration::from_secs(3)]);
+    let invalid = super::openrouter::http_error(401, Some("untrusted remote header"));
+    assert!(!invalid.to_string().contains("untrusted remote header"));
+    assert!(!retry::fallback_eligible(&invalid));
 }
 
 #[test]
@@ -287,7 +272,7 @@ fn sources_deduplicate_pages_and_preserve_bullets() {
     let answer = render_citations("• First [S1][S3].\n• Second [S2].", &pages).unwrap();
     assert_eq!(
         answer,
-        "• First.\n• Second.\n\nSources:\n• policy.pdf, Page 3\n• guide.pdf, Page 8"
+        "• First.\n• Second.\n\nSources:\n• *policy.pdf*, Page 3\n• *guide.pdf*, Page 8"
     );
 }
 
@@ -320,7 +305,7 @@ fn publication_titles_are_formatted_without_changing_source_identity() {
     }];
     assert_eq!(
         render_citations("Answer [S1].", &sources).unwrap(),
-        "Answer.\n\nSources:\n• DAFI 24-301, Page 71"
+        "Answer.\n\nSources:\n• *DAFI 24-301*, Page 71"
     );
 }
 
@@ -794,7 +779,7 @@ fn openai_extracts_text_not_reasoning_from_responses() {
     assert_eq!(answer, "Supported answer [S1].");
     assert_eq!(
         render_citations(&answer, &sources()).unwrap(),
-        "Supported answer.\n\nSources:\n• policy.pdf, Page 3"
+        "Supported answer.\n\nSources:\n• *policy.pdf*, Page 3"
     );
 }
 

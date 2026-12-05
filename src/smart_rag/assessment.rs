@@ -33,7 +33,7 @@ pub(super) fn review_completeness(
          This is a coverage check, not a source verification. Do not invent facts.\n\
          Respond ONLY with JSON: {\"complete\":true} or {\"complete\":false}.";
     let raw = generate_json_with_retry(model, system, &input.to_string())?;
-    let value: Value = serde_json::from_str(&raw).map_err(invalid_response)?;
+    let value: Value = serde_json::from_str(&raw).map_err(|_| invalid_response("Invalid JSON"))?;
     value
         .get("complete")
         .and_then(Value::as_bool)
@@ -104,7 +104,7 @@ pub(super) fn assess(
 }
 
 pub(super) fn parse_assessment(raw: &str, sources: &[Source<'_>]) -> io::Result<Assessment> {
-    let value: Value = serde_json::from_str(raw).map_err(invalid_response)?;
+    let value: Value = serde_json::from_str(raw).map_err(|_| invalid_response("Invalid JSON"))?;
     let status = value
         .get("status")
         .and_then(Value::as_str)
@@ -165,7 +165,7 @@ pub(super) fn generate_json_with_retry(
     let second = model.generate(&retry_system, input)?;
     let second = normalize_json_response(&second);
 
-    serde_json::from_str::<Value>(second).map_err(invalid_response)?;
+    serde_json::from_str::<Value>(second).map_err(|_| invalid_response("Invalid JSON"))?;
 
     Ok(second.to_string())
 }

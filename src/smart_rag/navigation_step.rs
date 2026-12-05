@@ -46,7 +46,8 @@ pub(super) fn navigate(
          Respond ONLY with JSON: {\"document\":\"exact path\"} or {\"document\":null}.";
 
     let raw = generate_json_with_retry(model, system, &input.to_string())?;
-    let selection: Value = serde_json::from_str(&raw).map_err(invalid_response)?;
+    let selection: Value =
+        serde_json::from_str(&raw).map_err(|_| invalid_response("Invalid JSON"))?;
 
     let Some(document) = selection.get("document").and_then(Value::as_str) else {
         eprintln!("Smart RAG navigation: no relevant document selected");
@@ -117,7 +118,8 @@ pub(super) fn navigate(
          Respond ONLY as JSON: {\"chapter\":number-or-null,\"section\":number-or-null}.";
 
     let raw = generate_json_with_retry(model, system, &input.to_string())?;
-    let selection: Value = serde_json::from_str(&raw).map_err(invalid_response)?;
+    let selection: Value =
+        serde_json::from_str(&raw).map_err(|_| invalid_response("Invalid JSON"))?;
 
     let Some(chapter) = selection.get("chapter").and_then(Value::as_i64) else {
         eprintln!("Smart RAG navigation: no relevant section selected");

@@ -50,6 +50,28 @@ pub trait LanguageModel {
     }
 }
 
+// Provider attempts (including retries and research) are logged without prompts,
+// response content, credentials or remote error bodies. Preserve typed errors.
+fn log_generation<T>(
+    provider: &str,
+    model: &str,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let start = std::time::Instant::now();
+    eprintln!("LLM provider={provider} model={model:?} event=request");
+    let result = operation();
+    let elapsed = start.elapsed().as_millis();
+    match &result {
+        Ok(_) => {
+            eprintln!("LLM provider={provider} model={model:?} event=success elapsed_ms={elapsed}")
+        }
+        Err(error) => eprintln!(
+            "LLM provider={provider} model={model:?} event=failure elapsed_ms={elapsed} error={error}"
+        ),
+    }
+    result
+}
+
 pub struct Source<'a> {
     pub document: &'a str,
     pub page: usize,
@@ -233,7 +255,7 @@ pub(crate) fn render_citations(answer: &str, sources: &[Source<'_>]) -> io::Resu
     rendered.push_str("\n\nSources:");
     for (document, page) in cited {
         let title = publication_title(document);
-        rendered.push_str(&format!("\n• {title}, Page {page}"));
+        rendered.push_str(&format!("\n• *{title}*, Page {page}"));
     }
     Ok(rendered)
 }

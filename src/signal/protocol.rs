@@ -1,7 +1,7 @@
 use super::formatting::format_text;
 use crate::bot::{Destination, IncomingMessage, Mention, OutgoingMessage};
 use std::collections::VecDeque;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
     let json: serde_json::Value = serde_json::from_str(raw).ok()?;
@@ -94,15 +94,45 @@ fn is_supported_notification(json: &serde_json::Value) -> bool {
             })
 }
 
+// Bound allocation before parsing. Oversized or incomplete frames invalidate the
+// connection. Callers must reconnect rather than interpret the remaining bytes.
+pub(super) const MAX_RPC_FRAME_BYTES: usize = 256 * 1024;
+
+fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    reader
+        .take((MAX_RPC_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', &mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() > MAX_RPC_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Signal JSON-RPC frame exceeds 256 KiB",
+        ));
+    }
+    if bytes.last() != Some(&b'\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Incomplete Signal JSON-RPC frame",
+        ));
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Signal JSON-RPC frame is not UTF-8",
+        )
+    })
+}
+
 pub(super) fn read_signal_message(
     reader: &mut impl BufRead,
 ) -> io::Result<Option<IncomingMessage>> {
     loop {
-        let mut line = String::new();
-
-        if reader.read_line(&mut line)? == 0 {
+        let Some(line) = read_frame(reader)? else {
             return Ok(None);
-        }
+        };
 
         let json: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -184,14 +214,12 @@ pub(super) fn read_rpc_response(
     pending: &mut VecDeque<IncomingMessage>,
 ) -> io::Result<serde_json::Value> {
     loop {
-        let mut line = String::new();
-
-        if reader.read_line(&mut line)? == 0 {
+        let Some(line) = read_frame(reader)? else {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "Socket closed before acknowledgment",
             ));
-        }
+        };
 
         let response: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

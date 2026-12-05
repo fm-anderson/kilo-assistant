@@ -234,7 +234,7 @@ fn plan_search(
          No tools, network access, scripts, or commands are available to you.\n\
          Respond ONLY as JSON: {\"query\":\"search terms\"}.";
     let raw = generate_json_with_retry(model, system, &input.to_string())?;
-    let value: Value = serde_json::from_str(&raw).map_err(invalid_response)?;
+    let value: Value = serde_json::from_str(&raw).map_err(|_| invalid_response("Invalid JSON"))?;
     let query = value
         .get("query")
         .and_then(Value::as_str)

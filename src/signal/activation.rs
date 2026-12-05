@@ -32,6 +32,10 @@ impl GroupActivation {
         })
     }
 
+    pub(super) fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
     pub(super) fn log(&self) {
         eprintln!(
             "Group activation: {} <message> or native mention",

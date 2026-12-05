@@ -48,68 +48,70 @@ impl LanguageModel for Groq {
         input: &str,
         timeout: Duration,
     ) -> io::Result<String> {
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": instructions
-                },
-                {
-                    "role": "user",
-                    "content": input
+        super::log_generation("groq", &self.model, || {
+            let mut body = serde_json::json!({
+                "model": self.model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": instructions
+                    },
+                    {
+                        "role": "user",
+                        "content": input
+                    }
+                ],
+                "stream": false,
+                "max_completion_tokens": 4096
+            });
+
+            match self.model.as_str() {
+                "openai/gpt-oss-120b" | "openai/gpt-oss-20b" => {
+                    body["reasoning_effort"] = serde_json::json!("medium");
+                    body["include_reasoning"] = serde_json::json!(false);
                 }
-            ],
-            "stream": false,
-            "max_completion_tokens": 4096
-        });
-
-        match self.model.as_str() {
-            "openai/gpt-oss-120b" | "openai/gpt-oss-20b" => {
-                body["reasoning_effort"] = serde_json::json!("medium");
-                body["include_reasoning"] = serde_json::json!(false);
+                "qwen/qwen3.8-27b" => {
+                    body["reasoning_effort"] = serde_json::json!("medium");
+                    body["reasoning_format"] = serde_json::json!("hidden");
+                }
+                _ => {}
             }
-            "qwen/qwen3.8-27b" => {
-                body["reasoning_effort"] = serde_json::json!("medium");
-                body["reasoning_format"] = serde_json::json!("hidden");
+
+            let response = self
+                .client
+                .post(ENDPOINT)
+                .timeout(timeout)
+                .json(&body)
+                .send()
+                .map_err(request_error)?;
+
+            let status = response.status();
+            let retry_after = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok());
+
+            if !status.is_success() {
+                let explanation = match status.as_u16() {
+                    401 => "authentication failed; check GROQ_KEY",
+                    403 => "access denied; check project and model permissions",
+                    404 => "endpoint or model unavailable; check GROQ_MODEL",
+                    429 => "rate limit or quota exceeded; try again later",
+                    400 | 422 => "request rejected; check model and parameter support",
+                    500..=599 => "Groq service error; try again later",
+                    _ => "request failed",
+                };
+
+                return Err(super::retry::http_failure(
+                    status.as_u16(),
+                    retry_after,
+                    format!("Groq HTTP {}: {explanation}", status.as_u16()),
+                ));
             }
-            _ => {}
-        }
 
-        let response = self
-            .client
-            .post(ENDPOINT)
-            .timeout(timeout)
-            .json(&body)
-            .send()
-            .map_err(request_error)?;
-
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok());
-
-        if !status.is_success() {
-            let explanation = match status.as_u16() {
-                401 => "authentication failed; check GROQ_KEY",
-                403 => "access denied; check project and model permissions",
-                404 => "endpoint or model unavailable; check GROQ_MODEL",
-                429 => "rate limit or quota exceeded; try again later",
-                400 | 422 => "request rejected; check model and parameter support",
-                500..=599 => "Groq service error; try again later",
-                _ => "request failed",
-            };
-
-            return Err(super::retry::http_failure(
-                status.as_u16(),
-                retry_after,
-                format!("Groq HTTP {}: {explanation}", status.as_u16()),
-            ));
-        }
-
-        let bytes = response.bytes().map_err(request_error)?;
-        parse_response(&bytes)
+            let bytes = response.bytes().map_err(request_error)?;
+            parse_response(&bytes)
+        })
     }
 }
 
@@ -117,7 +119,7 @@ fn request_error(error: reqwest::Error) -> io::Error {
     if error.is_timeout() {
         io::Error::new(io::ErrorKind::TimedOut, "Groq request timed out")
     } else {
-        io::Error::other(format!("Groq request failed: {error}"))
+        io::Error::other("Groq transport request failed")
     }
 }
 

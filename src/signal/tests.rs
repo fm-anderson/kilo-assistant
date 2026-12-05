@@ -1175,3 +1175,45 @@ fn formatting_preserves_literal_and_unmatched_markers() {
     assert_eq!(text, "**literal** and a * b and *code*");
     assert_eq!(styles, ["16:5:BOLD", "26:6:MONOSPACE"]);
 }
+
+#[test]
+fn rpc_frame_limits_apply_to_notifications_and_acknowledgments() {
+    let limit = super::protocol::MAX_RPC_FRAME_BYTES;
+    let ack = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+    let frame = format!("{ack}{}\n", " ".repeat(limit - ack.len() - 1));
+    let mut reader = io::Cursor::new(frame);
+    let mut pending = VecDeque::new();
+    read_send_ack(&mut reader, 1, &mut pending).unwrap();
+
+    let oversized = vec![b'x'; limit * 2];
+    let mut reader = io::Cursor::new(&oversized);
+    assert_eq!(
+        read_signal_message(&mut reader).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(reader.position(), (limit + 1) as u64);
+
+    let mut reader = io::Cursor::new(&oversized);
+    assert_eq!(
+        read_send_ack(&mut reader, 1, &mut pending)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(reader.position(), (limit + 1) as u64);
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn rpc_reader_rejects_incomplete_and_invalid_utf8_frames() {
+    let mut reader = io::Cursor::new(b"{}");
+    assert_eq!(
+        read_signal_message(&mut reader).err().unwrap().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    let mut reader = io::Cursor::new([0xff, b'\n']);
+    assert_eq!(
+        read_signal_message(&mut reader).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+}

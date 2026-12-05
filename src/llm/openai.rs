@@ -45,23 +45,25 @@ impl LanguageModel for OpenAi {
         input: &str,
         timeout: Duration,
     ) -> io::Result<String> {
-        let response = self
-            .client
-            .post(ENDPOINT)
-            .timeout(timeout)
-            .json(&build_request(&self.model, instructions, input))
-            .send()
-            .map_err(request_error)?;
-        let status = response.status();
-        if !status.is_success() {
-            let retry_after = response
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|value| value.to_str().ok());
-            return Err(http_error(status.as_u16(), retry_after));
-        }
-        let bytes = response.bytes().map_err(request_error)?;
-        parse_response(&bytes)
+        super::log_generation("openai", &self.model, || {
+            let response = self
+                .client
+                .post(ENDPOINT)
+                .timeout(timeout)
+                .json(&build_request(&self.model, instructions, input))
+                .send()
+                .map_err(request_error)?;
+            let status = response.status();
+            if !status.is_success() {
+                let retry_after = response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok());
+                return Err(http_error(status.as_u16(), retry_after));
+            }
+            let bytes = response.bytes().map_err(request_error)?;
+            parse_response(&bytes)
+        })
     }
 }
 

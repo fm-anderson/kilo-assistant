@@ -41,19 +41,8 @@ pub(crate) fn run_socket_client(
 ) -> io::Result<()> {
     // A daemon launched with -a already has an active account. Multi-account
     // daemons need SIGNAL_ACCOUNT to select which registered account sends.
-    let account = match std::env::var("SIGNAL_ACCOUNT") {
-        Ok(account) if !account.trim().is_empty() => Some(account),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "SIGNAL_ACCOUNT must not be empty when set",
-            ));
-        }
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
-    };
-
     let activation = GroupActivation::load()?;
+    let account = activation.account();
     activation.log();
 
     let mut delay = INITIAL_RECONNECT_DELAY;
@@ -62,7 +51,7 @@ pub(crate) fn run_socket_client(
             Ok(socket) => {
                 eprintln!("Connected to Signal daemon");
                 delay = INITIAL_RECONNECT_DELAY;
-                match run_connection(socket, account.as_deref(), &activation, &mut handle) {
+                match run_connection(socket, account, &activation, &mut handle) {
                     Ok(()) => eprintln!("Signal daemon disconnected"),
                     Err(error) => eprintln!("Signal session ended: {error}"),
                 }

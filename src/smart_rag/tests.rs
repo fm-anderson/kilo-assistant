@@ -78,7 +78,10 @@ fn fallback_searches_and_cites_only_original_pages() {
         false,
     )
     .unwrap();
-    assert_eq!(result, "Found evidence.\n\nSources:\n• manual.pdf, Page 42");
+    assert_eq!(
+        result,
+        "Found evidence.\n\nSources:\n• *manual.pdf*, Page 42"
+    );
     assert_eq!(
         &*index.calls.borrow(),
         &["context:vehicle safety regulation"]
@@ -166,7 +169,7 @@ fn full_primary_context_still_allows_contextual_research() {
     let initial = (1..=10).map(page).collect();
     let answer =
         answer_with_checks(&index, &model, "Question", "Scope", initial, false, false).unwrap();
-    assert_eq!(answer, "Answer.\n\nSources:\n• manual.pdf, Page 42");
+    assert_eq!(answer, "Answer.\n\nSources:\n• *manual.pdf*, Page 42");
     assert_eq!(&*index.calls.borrow(), &["context:licensing policy"]);
 }
 struct NavigationIndex;
@@ -282,7 +285,7 @@ fn completeness_review_routes_partial_answer_to_navigation() {
         true,
     )
     .unwrap();
-    assert!(answer.contains("DAFI 24-302, Page 26"));
+    assert!(answer.contains("*DAFI 24-302*, Page 26"));
     assert_eq!(*index.read_pages.borrow(), vec![25, 26, 27]);
     assert_eq!(*model.calls.borrow(), 5);
 }
@@ -308,7 +311,7 @@ fn completeness_review_keeps_complete_fast_answer() {
     .unwrap();
     assert_eq!(
         answer,
-        "Both duties are addressed.\n\nSources:\n• manual.pdf, Page 1"
+        "Both duties are addressed.\n\nSources:\n• *manual.pdf*, Page 1"
     );
     assert_eq!(*model.calls.borrow(), 2);
     assert!(index.calls.borrow().is_empty());
@@ -330,7 +333,7 @@ fn completeness_review_skips_simple_questions() {
         true,
     )
     .unwrap();
-    assert_eq!(answer, "Supported.\n\nSources:\n• manual.pdf, Page 1");
+    assert_eq!(answer, "Supported.\n\nSources:\n• *manual.pdf*, Page 1");
     assert_eq!(*model.calls.borrow(), 1);
 }
 
@@ -477,7 +480,7 @@ fn safety_question_navigation_reaches_page_26_and_cites_original_evidence() {
     )
     .unwrap();
 
-    assert!(response.contains("DAFI 24-302, Page 26"));
+    assert!(response.contains("*DAFI 24-302*, Page 26"));
 
     assert_eq!(*model.step.borrow(), 4);
 
@@ -494,7 +497,7 @@ fn malformed_model_json_retries_once_and_recovers() {
     };
     let answer =
         answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
-    assert_eq!(answer, "Supported.\n\nSources:\n• manual.pdf, Page 1");
+    assert_eq!(answer, "Supported.\n\nSources:\n• *manual.pdf*, Page 1");
     assert_eq!(*model.calls.borrow(), 2);
     assert!(index.calls.borrow().is_empty());
 }
@@ -601,7 +604,7 @@ fn research_exhaustion_preserves_initial_partial_and_original_page() {
     .unwrap();
     assert!(result.starts_with("Partial answer"));
     assert!(result.contains("Known detail. Limit unknown."));
-    assert!(result.ends_with("Sources:\n• manual.pdf, Page 9"));
+    assert!(result.ends_with("Sources:\n• *manual.pdf*, Page 9"));
     assert_eq!(*model.calls.borrow(), 4);
 }
 
@@ -619,7 +622,7 @@ fn latest_nonempty_research_partial_is_retained() {
     let result =
         answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
     assert!(result.contains("New evidence. Details missing."));
-    assert!(result.ends_with("Sources:\n• manual.pdf, Page 42"));
+    assert!(result.ends_with("Sources:\n• *manual.pdf*, Page 42"));
 }
 
 #[test]
@@ -670,12 +673,12 @@ fn configured_models_route_primary_success_and_research_separately() {
     };
     let first =
         answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();
-    assert_eq!(first, "Fast.\n\nSources:\n• manual.pdf, Page 1");
+    assert_eq!(first, "Fast.\n\nSources:\n• *manual.pdf*, Page 1");
     assert!(index.calls.borrow().is_empty());
     assert_eq!(*researcher.calls.borrow(), 0);
     let second =
         answer_with_models(&index, models, "Question", "Scope", initial(), false, false).unwrap();
-    assert_eq!(second, "Researched.\n\nSources:\n• manual.pdf, Page 42");
+    assert_eq!(second, "Researched.\n\nSources:\n• *manual.pdf*, Page 42");
     assert_eq!(*primary.calls.borrow(), 2);
     assert_eq!(*fallback.calls.borrow(), 0);
     assert_eq!(*researcher.calls.borrow(), 3);
@@ -726,7 +729,7 @@ fn research_failure_retains_partial_but_propagates_without_one() {
         if retains {
             let text = result.unwrap();
             assert!(text.starts_with("Partial answer"));
-            assert!(text.ends_with("Sources:\n• manual.pdf, Page 1"));
+            assert!(text.ends_with("Sources:\n• *manual.pdf*, Page 1"));
         } else {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
@@ -746,7 +749,7 @@ fn research_planning_failure_preserves_latest_validated_partial() {
     let result =
         answer_with_checks(&index, &model, "Question", "Scope", initial(), false, false).unwrap();
     assert!(result.starts_with("Partial answer"));
-    assert!(result.ends_with("Sources:\n• manual.pdf, Page 1"));
+    assert!(result.ends_with("Sources:\n• *manual.pdf*, Page 1"));
 }
 
 #[test]
@@ -789,7 +792,7 @@ fn research_handoff_includes_original_pages_and_untrusted_findings() {
         false,
     )
     .unwrap();
-    assert_eq!(result, "Verified.\n\nSources:\n• manual.pdf, Page 9");
+    assert_eq!(result, "Verified.\n\nSources:\n• *manual.pdf*, Page 9");
     assert!(index.calls.borrow().is_empty());
 }
 
