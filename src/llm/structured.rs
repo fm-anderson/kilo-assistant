@@ -87,6 +87,6 @@ mod tests {
     fn unsupported_provider_and_blank_model_are_rejected() {
         assert!(ConfiguredGenerator::new("unknown", "model").is_err());
         assert!(ConfiguredGenerator::new("openai", " ").is_err());
-        assert!(ConfiguredGenerator::new("agy", "model").is_err());
+        assert!(ConfiguredGenerator::new("unsupported-provider", "model").is_err());
     }
 }

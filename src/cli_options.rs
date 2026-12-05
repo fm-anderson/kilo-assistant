@@ -107,7 +107,7 @@ mod tests {
         for values in [
             vec![],
             vec!["--model", "chosen"],
-            vec!["--provider", "agy", "--model", "chosen"],
+            vec!["--provider", "unsupported-provider", "--model", "chosen"],
             vec!["--provider", "openrouter"],
             vec!["--provider", "openai"],
             vec!["--model", ""],

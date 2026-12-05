@@ -201,7 +201,7 @@ mod tests {
             "manuals",
             "data.db",
             "--provider",
-            "agy",
+            "unsupported-provider",
             "--model",
             "testing",
         ]

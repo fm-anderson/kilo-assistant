@@ -741,7 +741,7 @@ mod settings_tests {
         assert!(openai.fallback.is_none());
         assert!(openai.research.is_none());
         assert!(config(&[]).is_err());
-        assert!(config(&[("LLM_PROVIDER", "agy")]).is_err());
+        assert!(config(&[("LLM_PROVIDER", "unsupported-provider")]).is_err());
         assert!(
             config(&[
                 ("LLM_PROVIDER", "openai"),
