@@ -5,7 +5,7 @@ use std::time::Instant;
 
 pub(crate) fn mock_daemon(args: &[String]) {
     if args.len() != 2 {
-        eprintln!("Usage: signal-knowledge-bot --mock-daemon <socket-path>");
+        eprintln!("Usage: kilo-assistant --mock-daemon <socket-path>");
         std::process::exit(1);
     }
 
@@ -17,7 +17,7 @@ pub(crate) fn mock_daemon(args: &[String]) {
 
 pub(crate) fn socket_client(args: &[String]) {
     if args.len() != 3 {
-        eprintln!("Usage: signal-knowledge-bot --socket-client <socket-path> <database.db>");
+        eprintln!("Usage: kilo-assistant --socket-client <socket-path> <database.db>");
         std::process::exit(1);
     }
 

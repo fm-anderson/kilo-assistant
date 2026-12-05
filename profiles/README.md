@@ -1,6 +1,6 @@
 # Shop Profiles
 
-Shop profiles customize the Signal Knowledge Bot for different specialties, AFSCs, and organizations without changing the Rust code.
+Shop profiles customize the KILO Assistant for different specialties, AFSCs, and organizations without changing the Rust code.
 
 ## Getting Started
 
@@ -14,11 +14,11 @@ Add to `.env`:
 
 ```dotenv
 BOT_PROFILE=profiles/my-shop
-SIGNAL_BOT_NAME=bot
+SIGNAL_BOT_NAME=kilo
 ```
 
-- `BOT_PROFILE`: Active profile directory. If omitted, the bot uses its generic identity and built-in commands.
-- `SIGNAL_BOT_NAME`: Group activation prefix (default: `bot`).
+- `BOT_PROFILE`: Active profile directory. If omitted, the bot uses the default KILO Assistant identity and built-in commands.
+- `SIGNAL_BOT_NAME`: Group activation prefix (default: `kilo`).
 
 Restart the bot after changing its configuration or profile.
 
@@ -135,7 +135,7 @@ Enable `interactive_menus` and add a command like this to `commands.json`:
 }
 ```
 
-Options reference enabled quick references by their command names. Users reply with a number or option label. Menus expire after five minutes; `/cancel` closes the current menu. A new command replaces it. Group selections must address the bot, for example `!bot 1`. Access and conversation restrictions apply to the menu and selected command.
+Options reference enabled quick references by their command names. Users reply with a number or option label. Menus expire after five minutes; `/cancel` closes the current menu. A new command replaces it. Group selections must address the bot, for example `!kilo 1`. Access and conversation restrictions apply to the menu and selected command.
 
 ## Core Commands
 
@@ -154,8 +154,8 @@ Options reference enabled quick references by their command names. Users reply w
 Send commands or document questions directly to the bot. In groups, use a native mention or the configured prefix:
 
 ```text
-!bot ping
-!bot What are the vehicle inspection requirements?
+!kilo ping
+!kilo What are the vehicle inspection requirements?
 ```
 
 Commands are case-insensitive and the leading slash is optional. Unrecognized questions must contain at least three words.

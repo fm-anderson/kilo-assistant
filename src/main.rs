@@ -20,7 +20,7 @@ fn main() {
 
     let Some(command) = args.first().map(String::as_str) else {
         eprintln!(
-            "Usage: signal-knowledge-bot <message | --signal-json | --mock-daemon | --socket-client>"
+            "Usage: kilo-assistant <message | --signal-json | --mock-daemon | --socket-client>"
         );
         std::process::exit(1);
     };

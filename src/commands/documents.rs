@@ -3,7 +3,7 @@ use std::path::Path;
 
 pub(crate) fn inspect_pdf(args: &[String]) {
     let Some(path) = args.get(1) else {
-        eprintln!("Usage: signal-knowledge-bot --inspect-pdf <file.pdf>");
+        eprintln!("Usage: kilo-assistant --inspect-pdf <file.pdf>");
         std::process::exit(1);
     };
 
@@ -49,7 +49,7 @@ pub(crate) fn inspect_pdf(args: &[String]) {
 
 pub(crate) fn catalog(args: &[String]) {
     if args.len() != 2 {
-        eprintln!("Usage: signal-knowledge-bot --document-catalog <database.db>");
+        eprintln!("Usage: kilo-assistant --document-catalog <database.db>");
         std::process::exit(1);
     }
     if let Err(error) = document_map::catalog(Path::new(&args[1])) {
@@ -60,9 +60,7 @@ pub(crate) fn catalog(args: &[String]) {
 
 pub(crate) fn outline(args: &[String]) {
     if args.len() != 3 {
-        eprintln!(
-            "Usage: signal-knowledge-bot --document-outline <database.db> <document-filename>"
-        );
+        eprintln!("Usage: kilo-assistant --document-outline <database.db> <document-filename>");
         std::process::exit(1);
     }
     if let Err(error) = document_map::outline(Path::new(&args[1]), &args[2]) {
@@ -74,7 +72,7 @@ pub(crate) fn outline(args: &[String]) {
 pub(crate) fn inspect_section_excerpt(args: &[String]) {
     if args.len() != 4 {
         eprintln!(
-            "Usage: signal-knowledge-bot --inspect-section-excerpt <database.db> <document-filename> <chapter.section>"
+            "Usage: kilo-assistant --inspect-section-excerpt <database.db> <document-filename> <chapter.section>"
         );
         std::process::exit(1);
     }
@@ -86,7 +84,7 @@ pub(crate) fn inspect_section_excerpt(args: &[String]) {
 
 pub(crate) fn document_summaries(args: &[String]) {
     if args.len() != 2 {
-        eprintln!("Usage: signal-knowledge-bot --document-summaries <database.db>");
+        eprintln!("Usage: kilo-assistant --document-summaries <database.db>");
         std::process::exit(1);
     }
     if let Err(error) = document_summary::show(Path::new(&args[1])) {

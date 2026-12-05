@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
-const EXPECTED_DIRECT_HELP: &str = "Document Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /whoami — Your Signal ID\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
-const EXPECTED_GROUP_HELP: &str = "Document Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
+const EXPECTED_DIRECT_HELP: &str = "KILO Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /whoami — Your Signal ID\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
+const EXPECTED_GROUP_HELP: &str = "KILO Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
 
 #[test]
 fn group_messages_reply_to_group() {
@@ -17,7 +17,7 @@ fn group_messages_reply_to_group() {
             "envelope": {
                 "sourceNumber": "+15550000001",
                 "dataMessage": {
-                    "message": "!bot ping",
+                    "message": "!kilo ping",
                     "groupInfo": {
                         "groupId": "group-abc"
                     }
@@ -29,7 +29,7 @@ fn group_messages_reply_to_group() {
     let mut incoming = parse_signal_notification(&notification.to_string())
         .expect("Expected a valid group message");
     assert!(
-        super::GroupActivation::new("bot", None)
+        super::GroupActivation::new("kilo", None)
             .unwrap()
             .prepare(&mut incoming)
     );
@@ -268,7 +268,7 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
     use super::socket::run_connection;
     use std::time::Duration;
 
-    let activation = super::GroupActivation::new("bot", None).unwrap();
+    let activation = super::GroupActivation::new("kilo", None).unwrap();
     let mut handled = Vec::new();
     let mut handler =
         |message: &crate::bot::IncomingMessage, _: &mut super::socket::Session, _: bool| {
@@ -338,21 +338,21 @@ fn group_notification(text: &str, mentions: serde_json::Value) -> String {
 }
 
 fn group_activation() -> super::GroupActivation {
-    super::GroupActivation::new("bot", Some(BOT_NUMBER.to_string())).unwrap()
+    super::GroupActivation::new("kilo", Some(BOT_NUMBER.to_string())).unwrap()
 }
 
 #[test]
 fn group_prefix_must_be_an_exact_leading_command() {
     let activation = group_activation();
     for (text, expected) in [
-        ("!bot ping", Some("ping")),
-        ("  !BOT\t/help  ", Some("/help")),
-        ("!bot", Some("")),
+        ("!kilo ping", Some("ping")),
+        ("  !KILO\t/help  ", Some("/help")),
+        ("!kilo", Some("")),
         ("ping", None),
         ("/help", None),
-        ("@bot ping", None),
-        ("!botbot ping", None),
-        ("hello !bot ping", None),
+        ("@kilo ping", None),
+        ("!kilokilo ping", None),
+        ("hello !kilo ping", None),
         ("!other ping", None),
     ] {
         let mut incoming =
@@ -394,7 +394,7 @@ fn native_mentions_match_bot_identity_and_strip_utf16_spans() {
             "\u{1f680}   question?",
         ),
         (
-            "\u{fffc} !Bot ping",
+            "\u{fffc} !Kilo ping",
             serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}]),
             "ping",
         ),
@@ -408,7 +408,7 @@ fn native_mentions_match_bot_identity_and_strip_utf16_spans() {
         assert!(activation.prepare(&mut incoming));
         assert_eq!(incoming.text, expected);
     }
-    let no_account = super::GroupActivation::new("bot", None).unwrap();
+    let no_account = super::GroupActivation::new("kilo", None).unwrap();
     let mut incoming = parse_signal_notification(&group_notification(
         "\u{fffc} ping",
         serde_json::json!([{"number": BOT_NUMBER, "start": 0, "length": 1}]),
@@ -443,7 +443,7 @@ fn other_mentions_and_malformed_spans_do_not_activate() {
 #[test]
 fn direct_messages_do_not_require_or_strip_group_activation() {
     let activation = group_activation();
-    for text in ["ping", "/help", "What is SF 91?", "!bot ping"] {
+    for text in ["ping", "/help", "What is SF 91?", "!kilo ping"] {
         let raw = serde_json::json!({"method": "receive", "params": {"envelope": {
             "sourceNumber": "+15550000001", "dataMessage": {"message": text}
         }}})
@@ -456,7 +456,7 @@ fn direct_messages_do_not_require_or_strip_group_activation() {
 
 #[test]
 fn activation_config_rejects_invalid_name() {
-    for name in ["", "!bot", "two words", "bot.bot"] {
+    for name in ["", "!kilo", "two words", "bot.bot"] {
         assert!(super::GroupActivation::new(name, None).is_err());
     }
     assert!(super::GroupActivation::new("Bot_2-test", Some(BOT_NUMBER.to_string())).is_ok());
@@ -473,7 +473,7 @@ fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
     daemon.set_read_timeout(timeout).unwrap();
     let daemon_thread = std::thread::spawn(move || {
         let mut reader = BufReader::new(daemon);
-        for text in ["ping", "!bot ping"] {
+        for text in ["ping", "!kilo ping"] {
             writeln!(
                 reader.get_mut(),
                 "{}",
@@ -740,7 +740,7 @@ fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
             }}})
         };
         let question = if group {
-            "!bot What is SF 91?"
+            "!kilo What is SF 91?"
         } else {
             "What is SF 91?"
         };
@@ -982,7 +982,7 @@ fn attachment_only_notifications_are_preserved_and_group_activation_applies() {
     for (text, addressed) in [
         (serde_json::Value::Null, false),
         (json!("ping"), false),
-        (json!("!bot ping"), true),
+        (json!("!kilo ping"), true),
     ] {
         let mut incoming =
             parse_signal_notification(&notification(text, true).to_string()).unwrap();
@@ -1009,7 +1009,7 @@ fn exercise_multipart(reject_second: bool, group: bool) {
         let mut reader = BufReader::new(daemon);
         let mut data = json!({"message":"demo"});
         if group {
-            data["message"] = json!("!bot demo");
+            data["message"] = json!("!kilo demo");
             data["groupInfo"] = json!({"groupId":"group-abc"});
         }
         let notification = json!({"method":"receive","params":{"envelope":{"sourceNumber":"+15550000001","dataMessage":data}}});

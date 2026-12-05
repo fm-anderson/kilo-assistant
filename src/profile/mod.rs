@@ -98,7 +98,7 @@ pub(crate) struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            name: "Document Assistant".to_string(),
+            name: "KILO Assistant".to_string(),
             specialty: "general document support".to_string(),
             commands: Vec::new(),
             aliases: HashMap::new(),

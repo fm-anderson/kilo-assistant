@@ -5,7 +5,7 @@ use std::time::Instant;
 
 pub(crate) fn search_pdf(args: &[String]) {
     if args.len() < 3 {
-        eprintln!("Usage: signal-knowledge-bot --search-pdf <file.pdf> <question>");
+        eprintln!("Usage: kilo-assistant --search-pdf <file.pdf> <question>");
         std::process::exit(1);
     }
 
@@ -48,7 +48,7 @@ pub(crate) fn search_pdf(args: &[String]) {
 
 pub(crate) fn search_dir(args: &[String]) {
     if args.len() < 3 {
-        eprintln!("Usage: signal-knowledge-bot --search-dir <directory> <question>");
+        eprintln!("Usage: kilo-assistant --search-dir <directory> <question>");
         std::process::exit(1);
     }
 
@@ -114,7 +114,7 @@ pub(crate) fn search_dir(args: &[String]) {
 
 pub(crate) fn ask(args: &[String]) {
     if args.len() < 3 {
-        eprintln!("Usage: signal-knowledge-bot --ask <database.db> <question>");
+        eprintln!("Usage: kilo-assistant --ask <database.db> <question>");
         std::process::exit(1);
     }
 
@@ -152,7 +152,7 @@ pub(crate) fn ask(args: &[String]) {
 
 pub(crate) fn search_index(args: &[String]) {
     if args.len() < 3 {
-        eprintln!("Usage: signal-knowledge-bot --search-index <database.db> <question>");
+        eprintln!("Usage: kilo-assistant --search-index <database.db> <question>");
         std::process::exit(1);
     }
 
@@ -202,7 +202,7 @@ pub(crate) fn search_index(args: &[String]) {
 
 pub(crate) fn build_index(args: &[String]) {
     if args.len() != 3 {
-        eprintln!("Usage: signal-knowledge-bot --build-index <manuals-dir> <database.db>");
+        eprintln!("Usage: kilo-assistant --build-index <manuals-dir> <database.db>");
         std::process::exit(1);
     }
 

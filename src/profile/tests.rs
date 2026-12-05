@@ -310,7 +310,7 @@ fn all_core_aliases_are_local() {
     );
     assert_eq!(
         reply(&profile, "about", false, None),
-        "Document Assistant — general document support\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType /help for available commands."
+        "KILO Assistant — general document support\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType /help for available commands."
     );
 }
 

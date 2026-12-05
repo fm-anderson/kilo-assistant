@@ -26,7 +26,7 @@ struct Options {
 }
 
 pub fn usage() -> &'static str {
-    "Usage: signal-knowledge-bot ingest <pdf-directory> <database.db> [--provider agy|groq|openrouter|openai] [--model MODEL] [--rebuild] [--prune]"
+    "Usage: kilo-assistant ingest <pdf-directory> <database.db> [--provider agy|groq|openrouter|openai] [--model MODEL] [--rebuild] [--prune]"
 }
 
 fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
