@@ -81,17 +81,17 @@ const MESSAGES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "multiple_matches",
-        "Multiple entries found for {record_label} {id}. Which one do you need?",
+        "**Multiple entries found for {record_label} {id}.**\n\nWhich one do you need?",
         &["id", "query", "count"],
     ),
     (
         "selection_instructions",
-        "Reply with a number or option name, or /cancel.",
+        "Reply with a number or option name, or **/cancel**.",
         &[],
     ),
     (
         "invalid_selection",
-        "Invalid option. Reply with a listed number or option name, or /cancel.",
+        "Invalid option. Reply with a listed number or option name, or **/cancel**.",
         &[],
     ),
     (
@@ -101,20 +101,20 @@ const MESSAGES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "reverse_heading",
-        "{record_label} {id} — {group_label} assignments:",
+        "**{record_label} {id} — {group_label} assignments**\n",
         &["id", "query"],
     ),
     ("not_assigned", "Not assigned", &[]),
-    ("groups_heading", "{group_label} directory:", &[]),
-    ("group_heading", "{group_label} {group}:", &["group"]),
+    ("groups_heading", "**{group_label} Directory**\n", &[]),
+    ("group_heading", "**{group_label} {group}**", &["group"]),
     (
         "group_count",
-        "• {group_label} {group} — {count} records",
+        "• **{group_label} {group}** — {count} records",
         &["group", "count", "entries"],
     ),
     (
         "group_entry_count",
-        "• {group_label} {group} — {count} records, {entries} entries",
+        "• **{group_label} {group}** — {count} records, {entries} entries",
         &["group", "count", "entries"],
     ),
     (
@@ -122,7 +122,7 @@ const MESSAGES: &[(&str, &str, &[&str])] = &[
         "No matching groups configured.",
         &["query"],
     ),
-    ("list_heading", "Authorized {record_label} directory:", &[]),
+    ("list_heading", "**{record_label} Directory**\n", &[]),
     ("empty_directory", "No directory records configured.", &[]),
 ];
 

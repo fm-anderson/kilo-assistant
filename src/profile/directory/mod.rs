@@ -137,9 +137,9 @@ impl Directory {
             .into_iter()
             .map(|(id, labels)| {
                 if labels.is_empty() {
-                    format!("• {id}")
+                    format!("• **{id}**")
                 } else {
-                    format!("• {id} — {}", labels.join(" / "))
+                    format!("• **{id}** — {}", labels.join(" / "))
                 }
             })
             .collect()
@@ -178,8 +178,13 @@ impl Directory {
                                 ("count", &ids.len().to_string()),
                             ],
                         )];
+                        lines.push(String::new());
                         for (i, &index) in ids.iter().enumerate() {
-                            lines.push(format!("{}. {}", i + 1, Self::label(&self.records[index])));
+                            lines.push(format!(
+                                "**{}.** {}",
+                                i + 1,
+                                Self::label(&self.records[index])
+                            ));
                         }
                         lines.push(format!(
                             "\n{}",
@@ -208,9 +213,13 @@ impl Directory {
                         "• {} — {}",
                         Self::label(r),
                         if r.group.is_empty() {
-                            &unassigned
+                            unassigned.clone()
                         } else {
-                            &r.group
+                            format!(
+                                "**{} {}**",
+                                self.config.group_label.as_deref().unwrap_or("Group"),
+                                r.group
+                            )
                         }
                     ));
                 }

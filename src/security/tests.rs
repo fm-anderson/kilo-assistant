@@ -788,7 +788,7 @@ fn directory_lookup_and_grouping_stay_local_and_require_access() {
     let office = menu_message(&mut security, &profile, "/office reception", ADMIN, false);
     assert!(office.contains("Sample Reception"));
     assert!(office.contains("(202) 555-0105"));
-    assert!(office.contains("Hours: Weekdays 0800-1600"));
+    assert!(office.contains("Hours") && office.contains("Weekdays 0800-1600"));
     assert!(
         menu_message(&mut security, &profile, "/category services", ADMIN, false)
             .contains("Sample Records")

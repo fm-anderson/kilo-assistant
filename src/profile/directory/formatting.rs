@@ -14,9 +14,9 @@ use std::{
 impl MapProvider {
     fn link(self, lat: &str, lon: &str) -> String {
         match self {
-            Self::Apple => format!("Apple Maps:\nhttps://maps.apple.com/?q={lat},{lon}&t=k"),
-            Self::Google => format!("Google Maps:\nhttps://maps.google.com/?q={lat},{lon}&t=k"),
-            Self::Waze => format!("Waze:\nhttps://www.waze.com/ul?ll={lat},{lon}&navigate=yes"),
+            Self::Apple => format!("**Apple Maps:**\nhttps://maps.apple.com/?q={lat},{lon}&t=k"),
+            Self::Google => format!("**Google Maps:**\nhttps://maps.google.com/?q={lat},{lon}&t=k"),
+            Self::Waze => format!("**Waze:**\nhttps://www.waze.com/ul?ll={lat},{lon}&navigate=yes"),
         }
     }
 }
@@ -98,7 +98,7 @@ pub(super) fn format_record(
     let description = field(&row, config.description_field.as_deref());
     let group = field(&row, config.group_field.as_deref());
     let mut lines = vec![format!(
-        "{} {id}{}",
+        "**{} {id}**{}",
         config.record_label,
         if description.is_empty() {
             if name.is_empty() {
@@ -110,9 +110,10 @@ pub(super) fn format_record(
             format!(" — {description}")
         }
     )];
+    lines.push(String::new());
     if !group.is_empty() {
         lines.push(format!(
-            "• {}: {group}",
+            "• **{}:** {group}",
             config.group_label.as_deref().unwrap_or("Group")
         ));
     }
@@ -126,7 +127,7 @@ pub(super) fn format_record(
             lines.push(if f.label.is_empty() {
                 format!("• {value}")
             } else {
-                format!("• {}: {value}", f.label)
+                format!("• **{}:** {value}", f.label)
             });
         }
     }
@@ -165,7 +166,7 @@ pub(super) fn format_record(
         description,
         group,
         reply: ReplyPart {
-            text: lines.join("\n"),
+            text: lines.join("\n").trim_end().to_owned(),
             attachments,
         },
     })

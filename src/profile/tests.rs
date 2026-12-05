@@ -575,12 +575,13 @@ fn directory_messages_support_defaults_overrides_and_validated_placeholders() {
     assert_eq!(text("/office {id}"), "No office matches {id}.");
     let selection = text("/office one");
     assert!(selection.starts_with("Choose from 2 entries for one."));
-    assert!(selection.contains("1. First") && selection.contains("2. Second"));
+    assert!(selection.contains("First") && selection.contains("Second"));
     assert!(selection.ends_with("Select a number."));
     assert_eq!(directory.invalid_selection(), "Try again.");
     assert!(text("/category test").contains("Members of test:"));
     assert!(text("/categories").contains("test: 1 IDs, 2 entries"));
-    assert!(text("/offices").starts_with("Authorized Office directory:"));
+    let listing = text("/offices");
+    assert!(listing.contains("one") && listing.contains("First / Second"));
     for invalid in [
         serde_json::json!({"unknown_key":"bad"}),
         serde_json::json!({"record_not_found":"{unknown}"}),
