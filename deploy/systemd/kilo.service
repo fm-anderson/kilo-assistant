@@ -1,0 +1,27 @@
+[Unit]
+Description=KILO Assistant
+Wants=network-online.target kilo-signal.service
+After=network-online.target kilo-signal.service
+
+[Service]
+Type=simple
+User=kilo
+Group=kilo
+WorkingDirectory=/opt/kilo
+ExecStart=/opt/kilo/kilo-assistant --socket-client /run/kilo/signal.sock /opt/kilo/knowledge.db
+StateDirectory=kilo
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=120s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
