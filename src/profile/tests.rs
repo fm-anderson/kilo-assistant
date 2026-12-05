@@ -299,7 +299,7 @@ fn all_core_aliases_are_local() {
             );
         }
     }
-    assert!(reply(&profile, "status", false, None).contains("Live runtime: Unavailable"));
+    assert!(reply(&profile, "status", false, None).contains("**Live runtime:** Unavailable"));
     assert_eq!(
         reply(&profile, "manuals", false, None),
         "Indexed publications are unavailable in this mode."
@@ -310,12 +310,12 @@ fn all_core_aliases_are_local() {
     );
     assert_eq!(
         reply(&profile, "about", false, None),
-        "KILO Assistant — general document support\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType /help for available commands."
+        "**KILO Assistant** — general document support\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType **/help** for available commands."
     );
 }
 
 #[test]
-fn identity_is_direct_only_and_help_respects_scope() {
+fn diagnostic_commands_remain_available_but_hidden_from_help() {
     let profile = Profile::default();
     assert_eq!(
         reply(&profile, "myid", false, None),
@@ -326,9 +326,13 @@ fn identity_is_direct_only_and_help_respects_scope() {
     assert!(!denied.contains("test-sender"));
     let direct = reply(&profile, "help", false, None);
     let group = reply(&profile, "help", true, None);
-    assert!(direct.contains("/whoami"));
-    assert!(!group.contains("/whoami"));
-    for name in ["/status", "/manuals", "/version", "/about"] {
+    for name in ["ping", "/whoami", "/version"] {
+        assert!(!direct.contains(name));
+        assert!(!group.contains(name));
+    }
+    assert_eq!(reply(&profile, "ping", false, None), "pong");
+    assert_eq!(reply(&profile, "ping", true, None), "pong");
+    for name in ["/help", "/status", "/manuals", "/about"] {
         assert!(direct.contains(name));
         assert!(group.contains(name));
     }
@@ -371,7 +375,7 @@ fn runtime_commands_read_active_index_and_loaded_configuration() {
     assert_eq!(
         status,
         format!(
-            "{} — System Status\n• Specialty: {}\n• Version: {}\n• Indexed documents: 2\n\n• Smart RAG: Disabled\n• Navigation: Disabled\n• Completeness: Disabled",
+            "**{} — System Status**\n\n• **Specialty:** {}\n• **Version:** {}\n• **Indexed documents:** 2\n\n**Retrieval**\n• **Smart RAG:** Disabled\n• **Navigation:** Disabled\n• **Completeness:** Disabled",
             profile.name,
             profile.specialty,
             env!("CARGO_PKG_VERSION")
@@ -593,4 +597,66 @@ fn directory_messages_support_defaults_overrides_and_validated_placeholders() {
         f.write("directory.json", &mapping.to_string());
         assert!(f.load().is_err());
     }
+}
+
+#[test]
+fn help_visibility_and_categories_do_not_change_command_routing() {
+    let fixture = Fixture::new();
+    fixture.write("commands.json", &serde_json::json!([
+        {"command":"alpha","description":"First","kind":"quick_reference","help_category":"References","response_file":"reply.txt","aliases":["first alias"]},
+        {"command":"hidden","description":"Hidden","kind":"quick_reference","show_in_help":false,"response_file":"reply.txt"},
+        {"command":"beta","description":"Second","kind":"quick_reference","help_category":"Other","response_file":"reply.txt","scope":"direct"},
+        {"command":"gamma","description":"Third","kind":"quick_reference","help_category":"References","response_file":"reply.txt"},
+        {"command":"restricted","description":"Restricted","kind":"quick_reference","access":"authorized","response_file":"reply.txt"}
+    ]).to_string());
+    let profile = fixture.load().unwrap();
+    let help = profile.help_with_access(false, false);
+    assert_eq!(help.matches("**References**").count(), 1);
+    assert!(help.find("/alpha").unwrap() < help.find("/gamma").unwrap());
+    assert!(help.find("/gamma").unwrap() < help.find("/beta").unwrap());
+    assert!(!help.contains("/hidden") && !help.contains("first alias"));
+    assert!(!help.contains("/restricted"));
+    assert!(
+        profile
+            .help_with_access(false, true)
+            .contains("/restricted")
+    );
+    assert!(!profile.help_with_access(true, true).contains("/beta"));
+    assert_eq!(
+        profile.route("/hidden", false).as_deref(),
+        Some("sample response")
+    );
+    assert_eq!(
+        profile.route("first alias", false).as_deref(),
+        Some("sample response")
+    );
+}
+
+#[test]
+fn directory_help_can_be_hidden_without_disabling_lookup() {
+    let fixture = Fixture::new();
+    fixture.write("profile.json", r#"{"version":1,"name":"Test","specialty":"Test","features":{"organizational_directory":true}}"#);
+    fixture.write("records.json", r#"[{"id":"one"}]"#);
+    let mut config = serde_json::json!({"data_file":"records.json","id_field":"id","record_label":"Office","commands":{"lookup":["office {value}"]}});
+    fixture.write("directory.json", &config.to_string());
+    assert!(
+        fixture
+            .load()
+            .unwrap()
+            .help_with_access(false, true)
+            .contains("/office <value>")
+    );
+    config["show_in_help"] = serde_json::json!(false);
+    fixture.write("directory.json", &config.to_string());
+    let profile = fixture.load().unwrap();
+    assert!(
+        !profile
+            .help_with_access(false, true)
+            .contains("/office <value>")
+    );
+    let directory = profile.directory.as_ref().unwrap();
+    assert!(matches!(
+        directory.action(directory.request("/office one").unwrap()),
+        DirectoryAction::Reply(_)
+    ));
 }

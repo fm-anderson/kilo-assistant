@@ -23,6 +23,8 @@ pub(super) struct Field {
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     pub(super) data_file: String,
+    #[serde(default = "super::super::enabled_by_default")]
+    pub(super) show_in_help: bool,
     pub(super) id_field: String,
     #[serde(default)]
     pub(super) numeric_ids: bool,

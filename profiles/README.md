@@ -89,13 +89,15 @@ Define commands and their associated responses:
 | `scope`         | `any` (default) or `direct`.                     |
 | `access`        | `public` (default) or `authorized`.              |
 | `enabled`       | Enable or disable the command (default: `true`). |
+| `show_in_help`  | Optional visibility override; defaults to true for quick references and menus, false for conversations. |
+| `help_category` | Optional heading (default: `Commands`). |
 | `response_file` | Path to a text response.                         |
 | `options`       | Interactive menu options.                        |
 | `parts`         | Multipart responses; replaces `response_file`.   |
 
 Command names and aliases must be unique and cannot conflict with built-in or directory commands.
 
-Commands and their corresponding features must both be enabled. Quick references and menus appear in `/help`; conversational replies do not.
+Commands and their corresponding features must both be enabled. By default, quick references and menus appear in `/help`; conversational replies do not. Use `show_in_help: false` to hide a command without disabling it, or `true` to explicitly advertise a conversational reply. `help_category` groups visible canonical commands; categories and commands retain first appearance order. Live help respects conversation scope and authorization; aliases are not listed.
 
 Directory-only profiles do not require `commands.json`.
 
@@ -288,6 +290,7 @@ Repeated IDs produce an interactive selection menu. Directory access is required
 
 | Field                        | Purpose                                                          |
 | ---------------------------- | ---------------------------------------------------------------- |
+| `show_in_help`              | Optional; defaults to true. Set false when a separate guide covers directory commands. |
 | `data_file`                  | Required JSON array of records.                                  |
 | `id_field`                   | Required record identifier.                                      |
 | `record_label`               | Required display label, such as Office or Building.              |
@@ -307,7 +310,7 @@ Repeated IDs produce an interactive selection menu. Directory access is required
 
 Display fields support optional `label`, `aliases` for alternative JSON keys, and `phone` for telephone formatting. Omit the label to display an unlabeled note.
 
-Lookup, group, and reverse commands require one `{value}` placeholder. Other directory commands use exact phrases. The first pattern in each list appears in help.
+Lookup, group, and reverse commands require one `{value}` placeholder. Other directory commands use exact phrases. When directory help is enabled, the first pattern in each list appears in help for authorized users.
 
 For numeric identifiers, compact aliases such as `b{value}` are supported. Active menu selections take precedence over bare numeric lookups.
 

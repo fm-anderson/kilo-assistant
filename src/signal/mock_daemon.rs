@@ -112,7 +112,7 @@ pub fn run_mock_daemon(path: &Path) -> io::Result<()> {
                 && !(*text == "/help"
                     && reply
                         .strip_prefix(*expected)
-                        .is_some_and(|suffix| suffix.starts_with("\n\nAuthorization:")))
+                        .is_some_and(|suffix| suffix.starts_with("\n\nAuthorization\n")))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

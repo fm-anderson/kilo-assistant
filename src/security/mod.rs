@@ -180,16 +180,20 @@ impl Security {
                 })
             },
         );
-        if self.trusted_group(message) && profile.is_help(&message.text) {
-            reply.text = profile.help_with_group_access(true, true);
-        }
-        if message.group_id.is_none() && profile.is_help(&message.text) {
+        if profile.is_help(&message.text) {
+            let group = message.group_id.is_some();
+            reply.text = profile.help_with_access(group, self.has_authorized_access(message));
+            if !group {
+                reply
+                    .text
+                    .push_str("\n\n**Authorization**\n• **/auth check** — Your access level");
+                if admin {
+                    reply.text.push_str("\n• **/auth** — Manage authorization");
+                }
+            }
             reply
                 .text
-                .push_str("\n\nAuthorization:\n• /auth check — Your access level");
-            if admin {
-                reply.text.push_str("\n• /auth — Manage authorization");
-            }
+                .push_str("\n\n**Selections**\n• **/cancel** — Cancel an active selection");
         }
         reply
     }

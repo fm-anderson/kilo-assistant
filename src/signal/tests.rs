@@ -30,8 +30,8 @@ fn run_connection(
     run_connection_until(socket, account, activation, handle, None)
 }
 
-const EXPECTED_DIRECT_HELP: &str = "KILO Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /whoami — Your Signal ID\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
-const EXPECTED_GROUP_HELP: &str = "KILO Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
+const EXPECTED_DIRECT_HELP: &str = "**KILO Assistant** — general document support\n\n**Ask a Question**\nAsk a document question in plain English.\n\n**General**\n• **/help** — Command list\n• **/status** — System status\n• **/manuals** — Indexed publications\n• **/about** — About this assistant";
+const EXPECTED_GROUP_HELP: &str = "**KILO Assistant** — general document support\n\n**Ask a Question**\nAsk a document question using the same group activation as this command.\n\n**General**\n• **/help** — Command list\n• **/status** — System status\n• **/manuals** — Indexed publications\n• **/about** — About this assistant";
 
 #[test]
 fn group_messages_reply_to_group() {
@@ -322,7 +322,10 @@ fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
             reader.read_line(&mut line).unwrap();
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["id"], 1);
-            assert_eq!(request["params"]["message"], expected_reply);
+            assert_eq!(
+                request["params"]["message"],
+                super::formatting::format_text(expected_reply).0
+            );
             if acknowledge {
                 writeln!(
                     reader.get_mut(),
@@ -551,7 +554,10 @@ fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
         reader.read_line(&mut line).unwrap();
         let request: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(request["id"], 2);
-        assert_eq!(request["params"]["message"], EXPECTED_GROUP_HELP);
+        assert_eq!(
+            request["params"]["message"],
+            super::formatting::format_text(EXPECTED_GROUP_HELP).0
+        );
         writeln!(
             reader.get_mut(),
             r#"{{"jsonrpc":"2.0","id":2,"result":{{}}}}"#
@@ -677,9 +683,9 @@ fn lookup_and_welcome_share_reader_and_preserve_queued_messages() {
                     assert_eq!(
                         request["params"]["message"],
                         if id == 3 {
-                            "pong"
+                            "pong".to_string()
                         } else {
-                            EXPECTED_DIRECT_HELP
+                            super::formatting::format_text(EXPECTED_DIRECT_HELP).0
                         }
                     );
                     serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}})

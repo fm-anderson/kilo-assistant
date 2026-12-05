@@ -67,6 +67,10 @@ struct CommandConfig {
     #[serde(default = "enabled_by_default")]
     enabled: bool,
     #[serde(default)]
+    show_in_help: Option<bool>,
+    #[serde(default)]
+    help_category: Option<String>,
+    #[serde(default)]
     response_file: Option<String>,
     #[serde(default)]
     access: Access,
@@ -146,6 +150,9 @@ impl Profile {
         };
         for definition in definitions {
             validate_label("command description", &definition.description)?;
+            if let Some(category) = &definition.help_category {
+                validate_label("help category", category)?;
+            }
             if definition.command.is_empty()
                 || !definition
                     .command
@@ -252,34 +259,54 @@ impl Profile {
     }
 
     fn help(&self, group: bool) -> String {
-        self.help_with_group_access(group, false)
+        self.help_with_access(group, false)
     }
 
-    pub(crate) fn help_with_group_access(&self, group: bool, trusted_group: bool) -> String {
-        let mut lines = vec![
-            format!("{} — {}", self.name, self.specialty),
-            String::new(),
-            "Available commands:".to_string(),
-        ];
+    pub(crate) fn help_with_access(&self, group: bool, authorized: bool) -> String {
+        let mut sections: Vec<(&str, Vec<String>)> = Vec::new();
         for command in &self.commands {
-            if command.active
-                && command.config.kind != Kind::Conversation
-                && (!group || command.config.scope == Scope::Any)
-                && (!group || trusted_group || command.config.access == Access::Public)
+            let config = &command.config;
+            if !command.active
+                || !config
+                    .show_in_help
+                    .unwrap_or(config.kind != Kind::Conversation)
+                || (group && config.scope != Scope::Any)
+                || (!authorized && config.access != Access::Public)
             {
-                lines.push(format!(
-                    "• /{} — {}",
-                    command.config.command, command.config.description
-                ));
+                continue;
+            }
+            let category = config.help_category.as_deref().unwrap_or("Commands").trim();
+            let line = format!("• **/{}** — {}", config.command, config.description);
+            if let Some(index) = sections.iter().position(|(name, _)| *name == category) {
+                sections[index].1.push(line);
+            } else {
+                sections.push((category, vec![line]));
             }
         }
-        lines.extend(CoreCommand::help_lines(group));
-        if (!group || trusted_group)
-            && let Some(directory) = &self.directory
-        {
-            lines.extend(directory.help_lines());
+        let mut lines = vec![
+            format!("**{}** — {}", self.name, self.specialty),
+            String::new(),
+            "**Ask a Question**".to_string(),
+            if group {
+                "Ask a document question using the same group activation as this command."
+            } else {
+                "Ask a document question in plain English."
+            }
+            .to_string(),
+        ];
+        for (category, entries) in sections {
+            lines.push(format!("\n**{category}**"));
+            lines.extend(entries);
         }
-        lines.push("\nAsk a document question in plain English.".to_string());
+        if authorized && let Some(directory) = &self.directory {
+            let entries = directory.help_lines();
+            if !entries.is_empty() {
+                lines.push("\n**Directory**".to_string());
+                lines.extend(entries);
+            }
+        }
+        lines.push("\n**General**".to_string());
+        lines.extend(CoreCommand::help_lines());
         lines.join("\n")
     }
 

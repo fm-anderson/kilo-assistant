@@ -47,22 +47,17 @@ impl CoreCommand {
             .find(|command| command.aliases().contains(&key))
     }
 
-    pub(super) fn help_lines(group: bool) -> impl Iterator<Item = String> {
-        Self::ALL
-            .into_iter()
-            .filter(move |command| !group || !matches!(command, Self::Whoami))
-            .map(|command| {
-                match command {
-                    Self::Help => "• /help — Command list",
-                    Self::Ping => "• ping — Connection check",
-                    Self::Status => "• /status — System status",
-                    Self::Manuals => "• /manuals — Indexed publications",
-                    Self::Whoami => "• /whoami — Your Signal ID",
-                    Self::Version => "• /version — Application version",
-                    Self::About => "• /about — About this assistant",
-                }
-                .to_string()
-            })
+    pub(super) fn help_lines() -> impl Iterator<Item = String> {
+        Self::ALL.into_iter().filter_map(|command| {
+            let line = match command {
+                Self::Help => "• **/help** — Command list",
+                Self::Status => "• **/status** — System status",
+                Self::Manuals => "• **/manuals** — Indexed publications",
+                Self::About => "• **/about** — About this assistant",
+                Self::Ping | Self::Whoami | Self::Version => return None,
+            };
+            Some(line.to_string())
+        })
     }
 
     pub(super) fn reply(
@@ -77,7 +72,7 @@ impl CoreCommand {
             Self::Ping => "pong".to_string(),
             Self::Version => format!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
             Self::About => format!(
-                "{} — {}\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType /help for available commands.",
+                "**{}** — {}\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType **/help** for available commands.",
                 profile.name, profile.specialty
             ),
             Self::Whoami if group => "Please message me directly to use this command.".to_string(),
@@ -98,7 +93,7 @@ impl CoreCommand {
 
 fn status(profile: &Profile, runtime: Option<&Runtime<'_>>) -> String {
     let mut text = format!(
-        "{} — System Status\n• Specialty: {}\n• Version: {}",
+        "**{} — System Status**\n\n• **Specialty:** {}\n• **Version:** {}",
         profile.name,
         profile.specialty,
         env!("CARGO_PKG_VERSION")
@@ -112,9 +107,14 @@ fn status(profile: &Profile, runtime: Option<&Runtime<'_>>) -> String {
             }
         };
         let label = |enabled| if enabled { "Enabled" } else { "Disabled" };
-        text.push_str(&format!("\n• Indexed documents: {documents}\n\n• Smart RAG: {}\n• Navigation: {}\n• Completeness: {}", label(runtime.rag.enabled), label(runtime.rag.enabled && runtime.rag.navigation), label(runtime.rag.enabled && runtime.rag.completeness)));
+        text.push_str(&format!(
+            "\n• **Indexed documents:** {documents}\n\n**Retrieval**\n• **Smart RAG:** {}\n• **Navigation:** {}\n• **Completeness:** {}",
+            label(runtime.rag.enabled),
+            label(runtime.rag.enabled && runtime.rag.navigation),
+            label(runtime.rag.enabled && runtime.rag.completeness)
+        ));
     } else {
-        text.push_str("\n• Live runtime: Unavailable in this mode");
+        text.push_str("\n• **Live runtime:** Unavailable in this mode");
     }
     text
 }

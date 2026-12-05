@@ -7,7 +7,9 @@
     ],
     "kind": "quick_reference",
     "scope": "direct",
-    "response_file": "responses/contacts.txt"
+    "response_file": "responses/contacts.txt",
+    "show_in_help": true,
+    "help_category": "Quick References"
   },
   {
     "command": "authorized-info",
@@ -15,7 +17,9 @@
     "kind": "quick_reference",
     "scope": "direct",
     "access": "authorized",
-    "response_file": "responses/authorized-info.txt"
+    "response_file": "responses/authorized-info.txt",
+    "show_in_help": true,
+    "help_category": "Quick References"
   },
   {
     "command": "shopmenu",
@@ -35,7 +39,9 @@
         "label": "Sample files",
         "command": "attachment-demo"
       }
-    ]
+    ],
+    "show_in_help": true,
+    "help_category": "Menus"
   },
   {
     "command": "attachment-demo",
@@ -58,6 +64,8 @@
           "attachments/sample.png"
         ]
       }
-    ]
+    ],
+    "show_in_help": false,
+    "help_category": "Quick References"
   }
 ]

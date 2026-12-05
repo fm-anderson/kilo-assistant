@@ -185,13 +185,16 @@ impl Directory {
     }
 
     pub(crate) fn help_lines(&self) -> Vec<String> {
+        if !self.config.show_in_help {
+            return Vec::new();
+        }
         let mut seen = HashSet::new();
         self.patterns
             .iter()
             .filter(|p| seen.insert(p.operation))
             .map(|p| {
                 format!(
-                    "• /{}{}{} — Authorized directory",
+                    "• **/{}{}{}** — Authorized directory",
                     p.prefix,
                     if p.argument { "<value>" } else { "" },
                     p.suffix

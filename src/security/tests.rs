@@ -882,6 +882,11 @@ fn trusted_groups_authorize_conversations_without_granting_users_access() {
         .text
         .contains("directly")
     );
+    let direct = send(&mut security, "/help", USER, None).text;
+    assert!(!direct.contains("/authorized-info") && !direct.contains("/office <value>"));
+    let admin_direct = send(&mut security, "/help", ADMIN, None).text;
+    assert!(admin_direct.contains("/authorized-info") && admin_direct.contains("/office <value>"));
+    assert!(!admin_direct.contains("/attachment-demo"));
     let help = send(&mut security, "/help", USER, Some(TRUSTED_GROUP)).text;
     assert!(help.contains("/office <value>"));
     assert!(!help.contains("/auth") && !help.contains("/whoami"));
