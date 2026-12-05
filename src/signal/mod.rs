@@ -3,6 +3,7 @@ mod feedback;
 mod formatting;
 mod mock_daemon;
 mod protocol;
+mod shutdown;
 mod socket;
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 use super::activation::GroupActivation;
 use super::protocol::{
-    read_rpc_response, read_signal_message, validate_send_response, write_signal_part,
+    read_rpc_response, read_signal_message_until, validate_send_response, write_signal_part,
     write_signal_reply,
 };
+use super::shutdown;
 use crate::bot::Destination;
 use crate::bot::{IncomingMessage, OutgoingMessage};
 use crate::security::AuthorizationTransport;
@@ -11,6 +12,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -41,17 +43,19 @@ pub(crate) fn run_socket_client(
 ) -> io::Result<()> {
     // A daemon launched with -a already has an active account. Multi-account
     // daemons need SIGNAL_ACCOUNT to select which registered account sends.
+    let stop = shutdown::install()?;
     let activation = GroupActivation::load()?;
     let account = activation.account();
     activation.log();
 
     let mut delay = INITIAL_RECONNECT_DELAY;
-    loop {
+    while !shutdown::requested(Some(stop)) {
         match UnixStream::connect(path) {
             Ok(socket) => {
                 eprintln!("Connected to Signal daemon");
                 delay = INITIAL_RECONNECT_DELAY;
-                match run_connection(socket, account, &activation, &mut handle) {
+                match run_connection_until(socket, account, &activation, &mut handle, Some(stop)) {
+                    Ok(()) if shutdown::requested(Some(stop)) => {}
                     Ok(()) => eprintln!("Signal daemon disconnected"),
                     Err(error) => eprintln!("Signal session ended: {error}"),
                 }
@@ -62,17 +66,23 @@ pub(crate) fn run_socket_client(
             Err(error) => return Err(error),
         }
 
+        if shutdown::requested(Some(stop)) {
+            break;
+        }
         eprintln!("Reconnecting to Signal daemon in {}s", delay.as_secs());
-        std::thread::sleep(delay);
+        shutdown::wait(delay, stop);
         delay = next_reconnect_delay(delay);
     }
+    eprintln!("Signal client shutdown complete");
+    Ok(())
 }
 
-pub(super) fn run_connection(
+pub(super) fn run_connection_until(
     socket: UnixStream,
     account: Option<&str>,
     activation: &GroupActivation,
     handle: &mut impl FnMut(&IncomingMessage, &mut Session, bool) -> io::Result<OutgoingMessage>,
+    stop: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let mut session = Session {
         reader: BufReader::new(socket),
@@ -83,11 +93,22 @@ pub(super) fn run_connection(
         search_reacted: false,
     };
     let mut first = true;
-    loop {
+    while !shutdown::requested(stop) {
         let mut incoming = if let Some(message) = session.pending.pop_front() {
             message
         } else {
-            let Some(message) = read_signal_message(&mut session.reader)? else {
+            let old_timeout = session.reader.get_ref().read_timeout()?;
+            if stop.is_some() {
+                session
+                    .reader
+                    .get_ref()
+                    .set_read_timeout(Some(shutdown::POLL_INTERVAL))?;
+            }
+            let result = read_signal_message_until(&mut session.reader, stop);
+            if stop.is_some() {
+                session.reader.get_ref().set_read_timeout(old_timeout)?;
+            }
+            let Some(message) = result? else {
                 break;
             };
             message
@@ -95,6 +116,10 @@ pub(super) fn run_connection(
         if !activation.prepare(&mut incoming) {
             continue;
         }
+        if shutdown::requested(stop) {
+            break;
+        }
+        // Once admitted, finish the entire request, including send and feedback.
         let outgoing = handle(&incoming, &mut session, first)?;
         first = false;
         println!("Processed Signal message");

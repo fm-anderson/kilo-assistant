@@ -652,6 +652,7 @@ name = "kilo-assistant"
 version = "0.1.0"
 dependencies = [
  "dotenvy",
+ "libc",
  "pdf-extract",
  "reqwest",
  "rusqlite",

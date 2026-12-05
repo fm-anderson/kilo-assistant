@@ -1,7 +1,10 @@
 use super::formatting::format_text;
 use crate::bot::{Destination, IncomingMessage, Mention, OutgoingMessage};
 use std::collections::VecDeque;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::AtomicBool;
+
+use super::shutdown;
 
 pub fn parse_signal_notification(raw: &str) -> Option<IncomingMessage> {
     let json: serde_json::Value = serde_json::from_str(raw).ok()?;
@@ -99,10 +102,47 @@ fn is_supported_notification(json: &serde_json::Value) -> bool {
 pub(super) const MAX_RPC_FRAME_BYTES: usize = 256 * 1024;
 
 fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+    read_frame_until(reader, None)
+}
+
+fn read_frame_until(
+    reader: &mut impl BufRead,
+    stop: Option<&AtomicBool>,
+) -> io::Result<Option<String>> {
     let mut bytes = Vec::new();
-    reader
-        .take((MAX_RPC_FRAME_BYTES + 1) as u64)
-        .read_until(b'\n', &mut bytes)?;
+    loop {
+        if shutdown::requested(stop) {
+            return Ok(None);
+        }
+        let available = match reader.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if stop.is_some()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+            {
+                // Preserve partial frames across idle polling timeouts.
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            break;
+        }
+        let available = &available[..available.len().min(MAX_RPC_FRAME_BYTES + 1 - bytes.len())];
+        let count = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |position| position + 1);
+        bytes.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if bytes.len() > MAX_RPC_FRAME_BYTES || bytes.last() == Some(&b'\n') {
+            break;
+        }
+    }
     if bytes.is_empty() {
         return Ok(None);
     }
@@ -126,11 +166,12 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     })
 }
 
-pub(super) fn read_signal_message(
+pub(super) fn read_signal_message_until(
     reader: &mut impl BufRead,
+    stop: Option<&AtomicBool>,
 ) -> io::Result<Option<IncomingMessage>> {
     loop {
-        let Some(line) = read_frame(reader)? else {
+        let Some(line) = read_frame_until(reader, stop)? else {
             return Ok(None);
         };
 
@@ -274,13 +315,4 @@ pub(super) fn validate_send_response(response: &serde_json::Value) -> io::Result
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-pub(super) fn read_send_ack(
-    reader: &mut impl BufRead,
-    expected_id: u64,
-    pending: &mut VecDeque<IncomingMessage>,
-) -> io::Result<()> {
-    validate_send_response(&read_rpc_response(reader, expected_id, pending)?)
 }

@@ -1,10 +1,34 @@
+use super::GroupActivation;
 use super::protocol::{
-    parse_signal_notification, read_send_ack, read_signal_message, write_signal_reply,
+    parse_signal_notification, read_rpc_response, read_signal_message_until,
+    validate_send_response, write_signal_reply,
 };
-use crate::bot::{Destination, OutgoingMessage, handle_message};
+use super::socket::{Session, run_connection_until};
+use crate::bot::{Destination, IncomingMessage, OutgoingMessage, handle_message};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+
+fn read_signal_message(reader: &mut impl BufRead) -> io::Result<Option<IncomingMessage>> {
+    read_signal_message_until(reader, None)
+}
+
+fn read_send_ack(
+    reader: &mut impl BufRead,
+    expected_id: u64,
+    pending: &mut VecDeque<IncomingMessage>,
+) -> io::Result<()> {
+    validate_send_response(&read_rpc_response(reader, expected_id, pending)?)
+}
+
+fn run_connection(
+    socket: UnixStream,
+    account: Option<&str>,
+    activation: &GroupActivation,
+    handle: &mut impl FnMut(&IncomingMessage, &mut Session, bool) -> io::Result<OutgoingMessage>,
+) -> io::Result<()> {
+    run_connection_until(socket, account, activation, handle, None)
+}
 
 const EXPECTED_DIRECT_HELP: &str = "KILO Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /whoami — Your Signal ID\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
 const EXPECTED_GROUP_HELP: &str = "KILO Assistant — general document support\n\nAvailable commands:\n• /help — Command list\n• ping — Connection check\n• /status — System status\n• /manuals — Indexed publications\n• /version — Application version\n• /about — About this assistant\n\nAsk a document question in plain English.";
@@ -266,7 +290,6 @@ fn reconnect_retries_unavailable_socket_but_not_invalid_configuration() {
 
 #[test]
 fn fresh_session_resumes_after_unacknowledged_send_without_replaying_reply() {
-    use super::socket::run_connection;
     use std::time::Duration;
 
     let activation = super::GroupActivation::new("kilo", None).unwrap();
@@ -465,7 +488,6 @@ fn activation_config_rejects_invalid_name() {
 
 #[test]
 fn socket_ignores_unaddressed_group_traffic_including_queued_notifications() {
-    use super::socket::run_connection;
     use std::time::Duration;
 
     let (bot, daemon) = UnixStream::pair().unwrap();
@@ -618,7 +640,6 @@ fn lookup_requires_registered_matching_phone_and_valid_uuid() {
 
 #[test]
 fn lookup_and_welcome_share_reader_and_preserve_queued_messages() {
-    use super::socket::run_connection;
     use crate::security::AuthorizationTransport;
     use std::time::Duration;
     let phone = "+15550000001";
@@ -721,7 +742,6 @@ fn feedback_targets_original_message_in_direct_and_group_conversations() {
 // The fake daemon rejects optional feedback when requested, but always accepts
 // the ordinary answer. Incoming notifications can arrive during any RPC.
 fn exercise_feedback(success: bool, reject_feedback: bool, group: bool) {
-    use super::socket::run_connection;
     use serde_json::{Value, json};
     use std::time::Duration;
     let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -867,7 +887,6 @@ fn rejected_feedback_does_not_prevent_reply() {
 
 #[test]
 fn typing_refreshes_during_answering_and_stops_before_reply() {
-    use super::socket::run_connection;
     use serde_json::{Value, json};
     use std::{sync::mpsc, time::Duration};
     let phone = "+15550000001";
@@ -997,7 +1016,6 @@ fn attachment_only_notifications_are_preserved_and_group_activation_applies() {
 }
 
 fn exercise_multipart(reject_second: bool, group: bool) {
-    use super::socket::run_connection;
     use crate::bot::ReplyPart;
     use serde_json::json;
     use std::time::Duration;
@@ -1216,4 +1234,127 @@ fn rpc_reader_rejects_incomplete_and_invalid_utf8_frames() {
         read_signal_message(&mut reader).err().unwrap().kind(),
         io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn shutdown_interrupts_idle_partial_frame() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let stop = AtomicBool::new(false);
+    let (bot, mut daemon) = UnixStream::pair().unwrap();
+    daemon.write_all(b"{\"method\":").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(350));
+            stop.store(true, Ordering::Relaxed);
+        });
+        run_connection_until(
+            bot,
+            None,
+            &group_activation(),
+            &mut |_, _, _| panic!("Partial frame must not become a request"),
+            Some(&stop),
+        )
+        .unwrap();
+    });
+    // Keep the daemon alive until the client has exited: EOF cannot wake it.
+    drop(daemon);
+}
+
+#[test]
+fn shutdown_finishes_admitted_reply_without_processing_queued_work() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let stop = AtomicBool::new(false);
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    daemon
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let server = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        let notification = serde_json::json!({"method":"receive","params":{"envelope":{
+            "sourceNumber":"+15550000001","dataMessage":{"message":"ping"}
+        }}});
+        writeln!(reader.get_mut(), "{notification}").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["params"]["message"], "pong");
+        writeln!(reader.get_mut(), "{notification}").unwrap();
+        writeln!(
+            reader.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{}}}}"#
+        )
+        .unwrap();
+        line.clear();
+        // A second reply must never be sent; closing with unread bytes can reset the peer.
+        match reader.read_line(&mut line) {
+            Ok(0) => {}
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            other => panic!("Unexpected second reply: {other:?}"),
+        }
+    });
+    let mut handled = 0;
+    run_connection_until(
+        bot,
+        None,
+        &group_activation(),
+        &mut |incoming, _, _| {
+            handled += 1;
+            stop.store(true, Ordering::Relaxed);
+            Ok(handle_message(incoming))
+        },
+        Some(&stop),
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(handled, 1);
+}
+
+#[test]
+fn shutdown_preserves_partial_frame_across_idle_timeouts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let stop = AtomicBool::new(false);
+    let (bot, daemon) = UnixStream::pair().unwrap();
+    daemon
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let server = std::thread::spawn(move || {
+        let mut reader = BufReader::new(daemon);
+        let notification = serde_json::json!({"method":"receive","params":{"envelope":{
+            "sourceNumber":"+15550000001","dataMessage":{"message":"ping"}
+        }}})
+        .to_string();
+        reader
+            .get_mut()
+            .write_all(&notification.as_bytes()[..10])
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        writeln!(reader.get_mut(), "{}", &notification[10..]).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["params"]["message"], "pong");
+        writeln!(
+            reader.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{}}}}"#
+        )
+        .unwrap();
+    });
+    run_connection_until(
+        bot,
+        None,
+        &group_activation(),
+        &mut |incoming, _, _| {
+            stop.store(true, Ordering::Relaxed);
+            Ok(handle_message(incoming))
+        },
+        Some(&stop),
+    )
+    .unwrap();
+    server.join().unwrap();
 }
