@@ -1,4 +1,4 @@
-use super::{LanguageModel, agy::Agy, groq::Groq, openai::OpenAi, openrouter::OpenRouter};
+use super::{LanguageModel, groq::Groq, openai::OpenAi, openrouter::OpenRouter};
 use std::collections::HashMap;
 use std::io;
 
@@ -10,7 +10,6 @@ pub(crate) struct AnswerModels {
 
 #[derive(Clone, Copy)]
 pub(super) enum Provider {
-    Agy,
     Groq,
     OpenRouter,
     OpenAi,
@@ -19,19 +18,15 @@ pub(super) enum Provider {
 impl Provider {
     pub(super) fn parse(name: &str) -> io::Result<Self> {
         match name {
-            "agy" => Ok(Self::Agy),
             "groq" => Ok(Self::Groq),
             "openrouter" => Ok(Self::OpenRouter),
             "openai" => Ok(Self::OpenAi),
-            _ => Err(invalid(
-                "LLM_PROVIDER must be agy, groq, openrouter, or openai",
-            )),
+            _ => Err(invalid("LLM_PROVIDER must be groq, openrouter, or openai")),
         }
     }
 
     pub(super) fn prefix(self) -> &'static str {
         match self {
-            Self::Agy => "AGY",
             Self::Groq => "GROQ",
             Self::OpenRouter => "OPENROUTER",
             Self::OpenAi => "OPENAI",
@@ -40,32 +35,24 @@ impl Provider {
 
     fn default_model(self) -> &'static str {
         match self {
-            Self::Agy => "gemini-3.8-flash-low",
             Self::Groq => "openai/gpt-oss-120b",
             Self::OpenRouter => "baidu/ernie-5.5-flash-preview:free",
             Self::OpenAi => "gpt-6-luna",
         }
     }
 
-    pub(super) fn create(
-        self,
-        key: Option<&str>,
-        model: String,
-    ) -> io::Result<Box<dyn LanguageModel>> {
-        let required_key =
-            || key.ok_or_else(|| invalid(&format!("{}_KEY is required", self.prefix())));
+    pub(super) fn create(self, key: &str, model: String) -> io::Result<Box<dyn LanguageModel>> {
         match self {
-            Self::Agy => Ok(Box::new(Agy::new(model))),
-            Self::Groq => Ok(Box::new(Groq::new(required_key()?, model)?)),
-            Self::OpenRouter => Ok(Box::new(OpenRouter::new(required_key()?, model)?)),
-            Self::OpenAi => Ok(Box::new(OpenAi::new(required_key()?, model)?)),
+            Self::Groq => Ok(Box::new(Groq::new(key, model)?)),
+            Self::OpenRouter => Ok(Box::new(OpenRouter::new(key, model)?)),
+            Self::OpenAi => Ok(Box::new(OpenAi::new(key, model)?)),
         }
     }
 }
 
 pub(super) struct ModelConfig {
     pub(super) provider: Provider,
-    pub(super) key: Option<String>,
+    pub(super) key: String,
     pub(super) primary: String,
     pub(super) fallback: Option<String>,
     pub(super) research: Option<String>,
@@ -73,20 +60,17 @@ pub(super) struct ModelConfig {
 
 impl ModelConfig {
     pub(super) fn load(get: impl Fn(&str) -> io::Result<Option<String>>) -> io::Result<Self> {
-        let provider = Provider::parse(&get("LLM_PROVIDER")?.unwrap_or_else(|| "agy".to_string()))?;
+        let provider = Provider::parse(
+            &get("LLM_PROVIDER")?.ok_or_else(|| invalid("LLM_PROVIDER is required"))?,
+        )?;
         let prefix = provider.prefix();
         let primary = get(&format!("{prefix}_MODEL"))?
             .unwrap_or_else(|| provider.default_model().to_string());
         let fallback = get(&format!("{prefix}_MODEL_FALLBACK"))?.filter(|model| model != &primary);
         // Reuse the primary instance when research selects the same model.
         let research = get(&format!("{prefix}_MODEL_RESEARCH"))?.filter(|model| model != &primary);
-        let key = match provider {
-            Provider::Agy => None,
-            _ => Some(
-                get(&format!("{prefix}_KEY"))?
-                    .ok_or_else(|| invalid(&format!("{prefix}_KEY is required")))?,
-            ),
-        };
+        let key = get(&format!("{prefix}_KEY"))?
+            .ok_or_else(|| invalid(&format!("{prefix}_KEY is required")))?;
         Ok(Self {
             provider,
             key,
@@ -97,7 +81,7 @@ impl ModelConfig {
     }
 
     fn create(&self, model: &str) -> io::Result<Box<dyn LanguageModel>> {
-        self.provider.create(self.key.as_deref(), model.to_string())
+        self.provider.create(&self.key, model.to_string())
     }
 
     fn primary_model(&self) -> io::Result<Box<dyn LanguageModel>> {

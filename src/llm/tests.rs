@@ -1,4 +1,3 @@
-use super::agy::parse_response;
 use super::groq::parse_response as parse_groq_response;
 use super::*;
 use std::cell::RefCell;
@@ -31,23 +30,6 @@ fn sources() -> Vec<Source<'static>> {
             text: "A separate document with different conditions.",
         },
     ]
-}
-
-#[test]
-fn parses_success_and_rejects_invalid_responses() {
-    let answer =
-        parse_response(br#"{"status":"SUCCESS","response":"  Supported answer. \n"}"#).unwrap();
-
-    assert_eq!(answer, "Supported answer.");
-
-    for invalid in [
-        &b"not json"[..],
-        &br#"{"status":"FAILED","response":"An apparent answer"}"#[..],
-        &br#"{"status":"SUCCESS","response":"  "}"#[..],
-        &br#"{"status":"SUCCESS"}"#[..],
-    ] {
-        assert!(parse_response(invalid).is_err());
-    }
 }
 
 #[test]
@@ -702,7 +684,6 @@ mod settings_tests {
             ("openrouter", "OPENROUTER"),
             ("openai", "OPENAI"),
             ("groq", "GROQ"),
-            ("agy", "AGY"),
         ] {
             let primary = format!("{prefix}_MODEL");
             let fallback = format!("{prefix}_MODEL_FALLBACK");
@@ -720,13 +701,13 @@ mod settings_tests {
             assert_eq!(settings.primary, "primary");
             assert_eq!(settings.fallback.as_deref(), Some("backup"));
             assert_eq!(settings.research.as_deref(), Some("research"));
-            assert_eq!(settings.key.is_some(), provider != "agy");
+            assert_eq!(settings.key, "test-key");
         }
         let settings = config(&[
             ("LLM_PROVIDER", "groq"),
             ("GROQ_KEY", "test-key"),
             ("OPENROUTER_MODEL", ""),
-            ("AGY_MODEL_RESEARCH", ""),
+            ("OPENAI_MODEL_RESEARCH", ""),
         ])
         .unwrap();
         assert_eq!(settings.primary, "openai/gpt-oss-120b");
@@ -734,8 +715,8 @@ mod settings_tests {
 
     #[test]
     fn optional_roles_reuse_primary_without_duplicate_fallback() {
-        let defaults = config(&[]).unwrap();
-        assert_eq!(defaults.primary, "gemini-3.8-flash-low");
+        let defaults = config(&[("LLM_PROVIDER", "groq"), ("GROQ_KEY", "test-key")]).unwrap();
+        assert_eq!(defaults.primary, "openai/gpt-oss-120b");
         assert!(defaults.fallback.is_none());
         assert!(defaults.research.is_none());
         let settings = config(&[
@@ -759,8 +740,24 @@ mod settings_tests {
         assert_eq!(openai.primary, "gpt-6-luna");
         assert!(openai.fallback.is_none());
         assert!(openai.research.is_none());
-        assert!(config(&[("AGY_MODEL_FALLBACK", "")]).is_err());
-        assert!(config(&[("AGY_MODEL_RESEARCH", "")]).is_err());
+        assert!(config(&[]).is_err());
+        assert!(config(&[("LLM_PROVIDER", "agy")]).is_err());
+        assert!(
+            config(&[
+                ("LLM_PROVIDER", "openai"),
+                ("OPENAI_KEY", "test-key"),
+                ("OPENAI_MODEL_FALLBACK", "")
+            ])
+            .is_err()
+        );
+        assert!(
+            config(&[
+                ("LLM_PROVIDER", "openai"),
+                ("OPENAI_KEY", "test-key"),
+                ("OPENAI_MODEL_RESEARCH", "")
+            ])
+            .is_err()
+        );
     }
 }
 

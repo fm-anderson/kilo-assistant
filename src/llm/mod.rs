@@ -1,4 +1,3 @@
-mod agy;
 mod groq;
 mod openai;
 mod openrouter;

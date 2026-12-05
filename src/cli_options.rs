@@ -15,12 +15,11 @@ pub struct GenerationOptions<'a> {
 
 pub fn parse<'a>(args: &'a [String], kind: Kind) -> Result<GenerationOptions<'a>, String> {
     let mut options = GenerationOptions {
-        provider: "agy",
-        model: "gemini-3.8-flash-low",
+        provider: "",
+        model: "",
         limit: if kind == Kind::Contextualize { 10 } else { 5 },
         document: None,
     };
-    let mut explicit_model = false;
     let mut position = 0;
     while position < args.len() {
         let flag = args[position].as_str();
@@ -29,10 +28,14 @@ pub fn parse<'a>(args: &'a [String], kind: Kind) -> Result<GenerationOptions<'a>
             .filter(|value| !value.starts_with("--") && !value.trim().is_empty())
             .ok_or_else(|| format!("Missing value for {flag}"))?;
         match flag {
-            "--provider" => options.provider = value,
+            "--provider" => {
+                if !matches!(value.as_str(), "groq" | "openrouter" | "openai") {
+                    return Err("--provider must be groq, openrouter, or openai".into());
+                }
+                options.provider = value;
+            }
             "--model" => {
                 options.model = value;
-                explicit_model = true;
             }
             "--max-pages" if kind == Kind::Contextualize => {
                 options.limit = bounded(value, 50, "--max-pages")?;
@@ -45,8 +48,11 @@ pub fn parse<'a>(args: &'a [String], kind: Kind) -> Result<GenerationOptions<'a>
         }
         position += 2;
     }
-    if options.provider != "agy" && !explicit_model {
-        return Err("--model is required with a hosted provider".into());
+    if options.provider.is_empty() {
+        return Err("--provider is required".into());
+    }
+    if options.model.is_empty() {
+        return Err("--model is required".into());
     }
     Ok(options)
 }
@@ -68,14 +74,12 @@ mod tests {
 
     #[test]
     fn defaults_and_command_specific_options() {
-        let contextual = parse(&[], Kind::Contextualize).unwrap();
-        assert_eq!(
-            (contextual.provider, contextual.model, contextual.limit),
-            ("agy", "gemini-3.8-flash-low", 10)
-        );
         let openai = args(&["--provider", "openai", "--model", "gpt-6-luna"]);
         let chosen = parse(&openai, Kind::Contextualize).unwrap();
-        assert_eq!((chosen.provider, chosen.model), ("openai", "gpt-6-luna"));
+        assert_eq!(
+            (chosen.provider, chosen.model, chosen.limit),
+            ("openai", "gpt-6-luna", 10)
+        );
         let arguments = args(&[
             "--provider",
             "groq",
@@ -101,6 +105,9 @@ mod tests {
     #[test]
     fn rejects_missing_models_and_invalid_or_unrecognized_options() {
         for values in [
+            vec![],
+            vec!["--model", "chosen"],
+            vec!["--provider", "agy", "--model", "chosen"],
             vec!["--provider", "openrouter"],
             vec!["--provider", "openai"],
             vec!["--model", ""],
@@ -115,7 +122,33 @@ mod tests {
                 "{values:?}"
             );
         }
-        assert!(parse(&args(&["--max-items", "2"]), Kind::Contextualize).is_err());
-        assert!(parse(&args(&["--max-pages", "51"]), Kind::Contextualize).is_err());
+        assert!(
+            parse(
+                &args(&[
+                    "--provider",
+                    "openai",
+                    "--model",
+                    "chosen",
+                    "--max-items",
+                    "2"
+                ]),
+                Kind::Contextualize
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                &args(&[
+                    "--provider",
+                    "openai",
+                    "--model",
+                    "chosen",
+                    "--max-pages",
+                    "51"
+                ]),
+                Kind::Contextualize
+            )
+            .is_err()
+        );
     }
 }

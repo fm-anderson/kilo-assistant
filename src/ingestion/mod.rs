@@ -26,7 +26,7 @@ struct Options {
 }
 
 pub fn usage() -> &'static str {
-    "Usage: kilo-assistant ingest <pdf-directory> <database.db> [--provider agy|groq|openrouter|openai] [--model MODEL] [--rebuild] [--prune]"
+    "Usage: kilo-assistant ingest <pdf-directory> <database.db> --provider groq|openrouter|openai --model MODEL [--rebuild] [--prune]"
 }
 
 fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
@@ -36,21 +36,20 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
     let mut opts = Options {
         source: PathBuf::from(&args[1]),
         database: PathBuf::from(&args[2]),
-        model: "gemini-3.8-flash-low".to_owned(),
-        provider: "agy".to_owned(),
+        model: String::new(),
+        provider: String::new(),
         rebuild: false,
         prune: false,
     };
     let mut pos = 3;
-    let mut explicitly_selected_model = false;
     while pos < args.len() {
         match args[pos].as_str() {
             "--rebuild" => opts.rebuild = true,
             "--prune" => opts.prune = true,
             "--provider" => {
                 let value = args.get(pos + 1).ok_or("Missing value for --provider")?;
-                if !matches!(value.as_str(), "agy" | "groq" | "openrouter" | "openai") {
-                    return Err("--provider must be agy, groq, openrouter, or openai".into());
+                if !matches!(value.as_str(), "groq" | "openrouter" | "openai") {
+                    return Err("--provider must be groq, openrouter, or openai".into());
                 }
                 opts.provider.clone_from(value);
                 pos += 1;
@@ -61,15 +60,17 @@ fn parse(args: &[String]) -> Result<Options, Box<dyn Error>> {
                     return Err("Invalid model name".into());
                 }
                 opts.model.clone_from(value);
-                explicitly_selected_model = true;
                 pos += 1;
             }
             other => return Err(format!("Unknown option: {other}. {}", usage()).into()),
         }
         pos += 1;
     }
-    if opts.provider != "agy" && !explicitly_selected_model {
-        return Err("--model is required when using a hosted provider for ingestion".into());
+    if opts.provider.is_empty() {
+        return Err("--provider is required for ingestion".into());
+    }
+    if opts.model.is_empty() {
+        return Err("--model is required for ingestion".into());
     }
     if opts.source == opts.database {
         return Err("PDF directory and database cannot be the same path".into());
@@ -162,7 +163,14 @@ mod tests {
     #[test]
     fn parses_options() {
         let args: Vec<String> = [
-            "ingest", "manuals", "data.db", "--prune", "--model", "testing",
+            "ingest",
+            "manuals",
+            "data.db",
+            "--prune",
+            "--provider",
+            "openai",
+            "--model",
+            "testing",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -171,7 +179,7 @@ mod tests {
         assert!(parsed.prune);
         assert!(!parsed.rebuild);
         assert_eq!(parsed.model, "testing");
-        assert_eq!(parsed.provider, "agy");
+        assert_eq!(parsed.provider, "openai");
         let with_provider = [
             "ingest",
             "manuals",
@@ -188,6 +196,20 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert!(parse(&bad).is_err());
+        let removed: Vec<String> = [
+            "ingest",
+            "manuals",
+            "data.db",
+            "--provider",
+            "agy",
+            "--model",
+            "testing",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(parse(&removed).is_err());
+        assert!(parse(&["ingest".into(), "src".into(), "db".into()]).is_err());
         let missing_model: Vec<String> = ["ingest", "manuals", "data.db", "--provider", "groq"]
             .iter()
             .map(|s| s.to_string())
