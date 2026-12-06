@@ -76,7 +76,7 @@ A new authorization database is created at startup. If transferring a previous K
 
 ## 4. Signal account
 
-For a fresh installation, register or link exactly one approved Signal account using the installed version's instructions. Run registration commands under the service account with `--config /var/lib/kilo-signal` (for example, `sudo -u kilo /usr/local/bin/signal-cli --config /var/lib/kilo-signal listAccounts` to inspect registered accounts). Do not register an existing production number again merely to migrate it. See migration below instead.
+For a fresh installation, register or link exactly one approved Signal account using the installed version's instructions. Run registration commands under the service account with `--config /var/lib/kilo-signal` (for example, `sudo -u kilo /usr/local/bin/signal-cli --config /var/lib/kilo-signal listAccounts` to inspect registered accounts). Do not register an existing production number again merely to migrate it. See sections 9 and 10 instead.
 
 The daemon owns the runtime directory `/run/kilo` (mode `0700`); the account and directory permissions restrict access to the local JSON-RPC interface. Do not open a TCP or HTTP listener. The runtime directory is recreated by systemd and does not need backing up.
 
@@ -109,7 +109,7 @@ sudo systemctl enable kilo.service kilo-signal.service
 ## 6. Acceptance checklist
 
 - Verify the deployed revision, profile, index, selected provider and model roles.
-- Confirm `ping`, `/help`, an approved quick reference, and a known document question with accurate citations.
+- Confirm `ping`, `/help`, `/about`, an approved quick reference, and a known document question with accurate citations.
 - Test authorized and unauthorized direct messages and groups, including directory and attachment commands where enabled.
 - Verify feedback cleanup, native formatting, menu selection, and message delivery.
 - Verify protected socket and database permissions with `sudo ls -ld /run/kilo /var/lib/kilo /var/lib/kilo-signal` and `sudo ls -l /run/kilo/signal.sock /var/lib/kilo/bot.db`.
@@ -138,13 +138,26 @@ Build and test the reviewed revision before stopping production. Back up the cur
 
 Prepare knowledge updates in a separate working copy using the `ingest` command. Consult `ingest --help` before using `--rebuild` or `--prune`. Changes to retrieval configuration may require a rebuild. Back up the old index, stop KILO, install the validated index, and restart. Profile-only changes do not require rebuilding the index.
 
-Back up the private environment, profiles, manuals, knowledge index, authorization database, executable and Signal account data. Stop the corresponding writer before filesystem copying SQLite or Signal state. Stop both services together when backing up both states, so the daemon remains available while KILO finishes:
+Create a manual snapshot before upgrades, substantial configuration changes, or server maintenance. On the deployed Linux host, from the repository:
 
 ```sh
-sudo systemctl stop kilo.service kilo-signal.service
+sudo bash deploy/backup.sh
 ```
 
-Use approved encrypted or otherwise access-controlled backup storage and restrictive permissions. Signal state contains sensitive authentication material; never commit, upload to a public repository or share it for debugging. Verify backup integrity and test recovery in an isolated environment without connecting a duplicate Signal identity. Restart after the backup if appropriate.
+The script requires Bash, GNU tar/gzip, coreutils, util-linux (`flock`), sudo and systemd. It stops KILO first and then the Signal daemon, archives the files while both are inactive, and attempts to restart previously running services even on failure. If both services were already inactive, it leaves them inactive. It refuses mixed or unexpected service states. Do not run it while another process is writing the index or account state. Allow a maintenance window; requests may be interrupted or lost.
+
+Snapshots are stored under `/var/backups/kilo/snapshots/` (root-only), named `kilo-YYYYMMDDTHHMMSSZ.tar.gz` with a matching `.sha256` file. Each contains `manifest.txt` (versions, OS, architecture and executable hash), `/opt/kilo` (binary, environment, configuration, profiles, manuals and index), `/var/lib/kilo`, `/var/lib/kilo-signal`, and both installed systemd units, with relative archive paths. The script verifies the archive and checksum; it does not schedule backups, prune them, or copy them off-server. The OS, signal-cli installation, runtime socket, logs, monitoring and systemd drop-ins are not included.
+
+Keep the archive and checksum together. For example, substituting the actual filename:
+
+```sh
+sudo sh -c 'cd /var/backups/kilo/snapshots && sha256sum -c kilo-YYYYMMDDTHHMMSSZ.tar.gz.sha256'
+systemctl is-active kilo.service kilo-signal.service
+```
+
+Check that the service status matches the pre-backup state. If the backup or restart fails, inspect both services before retrying. Record the actual deployed Git revision separately; the source checkout may be newer than the installed binary.
+
+The archive contains credentials, local information and Signal authentication material. Keep it root-only, never commit it, and use only approved, appropriately protected storage and transfer methods. A copy on the same disk does not protect against disk failure. If recovery from disk failure is required, keep a verified independent copy using existing approved storage protections. No dedicated encryption tool is required by KILO. A checksum detects corruption, not authenticity; restore only trusted snapshots.
 
 ## 9. Existing Signal deployment migration
 
@@ -159,4 +172,75 @@ At cutover:
 
 Rollback requires stopping and disabling both new services before starting the old ones. Once the new daemon has connected, its Signal state may have advanced; the original copy can be stale. Do not blindly start the old daemon against stale state or restore an old Signal backup. With both daemons stopped, preserve the latest state and arrange a compatible transfer back to the original location and ownership before starting the old services. Confirm rollback compatibility and account recovery with the installed signal-cli version before cutover. Restore the old units' original enablement settings and verify messaging. Never delete or unregister the production account as part of cleanup.
 
-Retire any separate temporary development account only after successful acceptance and confirmation of which account is being removed.
+Keep separate development accounts independent of the production identity. Never unregister a production account to clean up a migration.
+
+
+## 10. Restore or move a KILO deployment
+
+Restore manually when necessary; no automated installer is required. The backup and isolated extraction/database checks have passed on Debian 13 ARM64 with KILO 1.0.0 and signal-cli 0.14.8. A full fresh-host cutover has not yet been rehearsed.
+
+### Prepare a final snapshot
+
+For a planned move, prepare the target first. Record source enablement, then stop and disable the source before taking the final backup:
+
+```sh
+sudo systemctl stop kilo.service
+sudo systemctl stop kilo-signal.service
+sudo systemctl disable kilo.service kilo-signal.service
+systemctl is-active kilo.service kilo-signal.service
+systemctl is-enabled kilo.service kilo-signal.service
+sudo bash deploy/backup.sh
+```
+
+Confirm both units report `inactive` and `disabled` (these checks can return nonzero). The backup leaves them stopped. If the backup fails, abort the migration and inspect the source; restore its original enablement and running state if returning to service. Transfer the verified final archive and checksum through an approved channel. Fence the old host against startup of either service (power it off after transfer, for example). Disabling alone does not prevent manual startup. For disaster recovery, use the newest available verified snapshot and ensure the original host cannot reconnect. An older snapshot may have stale Signal state or omit recent authorization changes.
+
+### Extract and verify offline
+
+On a fresh compatible systemd Linux host, install signal-cli at `/usr/local/bin/signal-cli` and SQLite (`sqlite3` on Debian). Use the same signal-cli version as the snapshot and compatible runtime libraries. Create the `kilo` system account as in section 2, but do not create the application/state directories, install units or register another Signal account. Do not start a daemon. Use a trusted archive and matching checksum in a protected directory.
+
+```sh
+ARCHIVE=/secure/path/kilo-YYYYMMDDTHHMMSSZ.tar.gz
+sudo sh -c 'cd "$(dirname "$1")" && sha256sum -c "$(basename "$1").sha256"' sh "$ARCHIVE"
+STAGE=$(sudo mktemp -d /var/tmp/kilo-restore.XXXXXX)
+sudo tar -tzf "$ARCHIVE" >/dev/null
+sudo tar -xzf "$ARCHIVE" --no-same-owner -C "$STAGE"
+sudo cat "$STAGE/manifest.txt"
+sudo sha256sum "$STAGE/opt/kilo/kilo-assistant"
+sudo sqlite3 -readonly "$STAGE/opt/kilo/knowledge.db" 'PRAGMA integrity_check;'
+sudo sqlite3 -readonly "$STAGE/var/lib/kilo/bot.db" 'PRAGMA integrity_check;'
+```
+
+Stop if any command fails. Compare the executable hash with the manifest, confirm both SQLite checks print exactly `ok`, and inspect the required configuration, profile, and nonempty Signal state locally. Do not print credentials or account identifiers. Check architecture with `uname -m` and the installed daemon version with `signal-cli --version`. If the binary is incompatible, build the exact deployed revision on the target and install that binary instead. Do not proceed with a corrupt or incompatible snapshot. For an offline verification only, remove the staging directory and stop here.
+
+### Install and start
+
+Confirm the destination is fresh: `/opt/kilo`, `/var/lib/kilo`, `/var/lib/kilo-signal` and both `/etc/systemd/system/kilo*.service` files must not exist, and neither unit nor any other daemon may be running for the account. Do not use these commands to overwrite an existing installation. Confirm the staged tree contains only the expected regular files and directories; do not copy unexpected links or special files. From the same shell with `STAGE` set:
+
+```sh
+sudo cp -a --no-preserve=ownership "$STAGE/opt/kilo" /opt/kilo
+sudo cp -a --no-preserve=ownership "$STAGE/var/lib/kilo" /var/lib/kilo
+sudo cp -a --no-preserve=ownership "$STAGE/var/lib/kilo-signal" /var/lib/kilo-signal
+sudo chown -R root:kilo /opt/kilo
+sudo find /opt/kilo -type d -exec chmod 0750 {} +
+sudo find /opt/kilo -type f -exec chmod 0640 {} +
+sudo chmod 0750 /opt/kilo/kilo-assistant
+sudo chown -R kilo:kilo /var/lib/kilo /var/lib/kilo-signal
+sudo find /var/lib/kilo /var/lib/kilo-signal -type d -exec chmod 0700 {} +
+sudo find /var/lib/kilo /var/lib/kilo-signal -type f -exec chmod 0600 {} +
+sudo install -o root -g root -m 0644 "$STAGE/etc/systemd/system/kilo.service" "$STAGE/etc/systemd/system/kilo-signal.service" /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/kilo.service /etc/systemd/system/kilo-signal.service
+sudo systemctl daemon-reload
+sudo -u kilo sh -c 'cd /opt/kilo && ./kilo-assistant --version'
+```
+
+If a rebuild is needed, install its executable with the permissions in section 2 before the version check. Review the restored configuration and grants, provider access, and any host-specific settings. If a step fails, leave the services stopped and correct the partial installation before proceeding. Only after confirming the source is fenced and the target is approved for operation:
+
+```sh
+sudo systemctl start kilo-signal.service
+sudo systemctl start kilo.service
+sudo journalctl -u kilo.service -n 30 --no-pager
+```
+
+Run the applicable acceptance checks in section 6. Enable the services only after messaging and authorization checks pass. Recreate any approved host-specific monitoring and record the target as authoritative. Remove the temporary extracted copy with `sudo rm -rf -- "$STAGE"` after verifying that `STAGE` is the dedicated temporary directory. Retain the protected original archive.
+
+If the move is cancelled before the target daemon connects, fence the target and resume the source with its original enablement. Once the target daemon has connected, its account state may have advanced. Stop and disable it, take a fresh backup of that state, fence it, and arrange a compatible offline transfer back before restarting the source. Never start two copies or blindly restore stale Signal state. A failed Signal recovery requires the approved account recovery procedure, not repeated starts or unregistering the account.
