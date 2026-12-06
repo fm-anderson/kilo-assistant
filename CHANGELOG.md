@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.1.0] - 2026-12-05
+
+### Added
+
+- Optional `about_file` profile configuration for customizing
+  the built-in `/about` command.
+- Portable production backups with consistent service shutdown,
+  SHA-256 verification, and automatic service recovery.
+
+### Changed
+
+- Expanded deployment documentation with manual recovery
+  and server migration procedures.
+
+### Tests
+
+- Added three tests covering custom about responses,
+  backward compatibility, and response file validation.
+- 171 automated tests passing.
+
 ## [1.0.0] - 2026-12-05
 
 First stable production release of KILO Assistant
