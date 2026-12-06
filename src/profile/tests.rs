@@ -315,6 +315,82 @@ fn all_core_aliases_are_local() {
 }
 
 #[test]
+fn profile_about_and_identity_share_a_local_response() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "profile.json",
+        r#"{"version":1,"name":"Test","specialty":"Test shop","about_file":"responses/identity.txt","features":{"conversational_responses":true}}"#,
+    );
+    fs::create_dir(fixture.0.join("responses")).unwrap();
+    fixture.write(
+        "responses/identity.txt",
+        "  **Local identity**\n\nAsk a question.\n",
+    );
+    fixture.write(
+        "commands.json",
+        r#"[{"command":"identity","description":"Assistant identity","aliases":["who are you"],"kind":"conversation","response_file":"responses/identity.txt"}]"#,
+    );
+    let profile = fixture.load().unwrap();
+    // Responses are loaded at startup, not read on every message.
+    fixture.write("responses/identity.txt", "Changed on disk");
+    for group in [false, true] {
+        for text in ["/about", "who are you?"] {
+            assert_eq!(
+                reply(&profile, text, group, None),
+                "**Local identity**\n\nAsk a question."
+            );
+        }
+        assert!(reply(&profile, "/help", group, None).contains("/about"));
+    }
+}
+
+#[test]
+fn profile_about_is_independent_of_optional_features() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "profile.json",
+        r#"{"version":1,"name":"Test","specialty":"Test shop"}"#,
+    );
+    let profile = fixture.load().unwrap();
+    assert_eq!(
+        reply(&profile, "/about", false, None),
+        "**Test** — Test shop\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType **/help** for available commands."
+    );
+    fixture.write(
+        "profile.json",
+        r#"{"version":1,"name":"Test","specialty":"Test shop","about_file":"reply.txt"}"#,
+    );
+    let profile = fixture.load().unwrap();
+    assert_eq!(reply(&profile, "/about", false, None), "sample response");
+    assert_eq!(reply(&profile, "/about", true, None), "sample response");
+}
+
+#[test]
+fn invalid_about_files_fail_at_startup() {
+    let fixture = Fixture::new();
+    let outside = Fixture::new();
+    fixture.write("empty.txt", " \n");
+    std::os::unix::fs::symlink(outside.0.join("reply.txt"), fixture.0.join("escape.txt")).unwrap();
+    for file in [
+        "",
+        "missing.txt",
+        "empty.txt",
+        "../reply.txt",
+        "/etc/passwd",
+        "escape.txt",
+    ] {
+        fixture.write(
+            "profile.json",
+            &serde_json::json!({"version":1,"name":"Test","specialty":"Test shop","about_file":file}).to_string(),
+        );
+        assert!(
+            fixture.load().is_err(),
+            "Invalid about_file accepted: {file}"
+        );
+    }
+}
+
+#[test]
 fn diagnostic_commands_remain_available_but_hidden_from_help() {
     let profile = Profile::default();
     assert_eq!(

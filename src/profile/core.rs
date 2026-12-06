@@ -71,10 +71,7 @@ impl CoreCommand {
             Self::Help => profile.help(group),
             Self::Ping => "pong".to_string(),
             Self::Version => format!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
-            Self::About => format!(
-                "**{}** — {}\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType **/help** for available commands.",
-                profile.name, profile.specialty
-            ),
+            Self::About => profile.about(),
             Self::Whoami if group => "Please message me directly to use this command.".to_string(),
             Self::Whoami => {
                 let id = sender

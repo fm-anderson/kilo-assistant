@@ -63,6 +63,17 @@ Define your assistant's identity and enable the features your shop needs:
 
 Omitted features default to `false`.
 
+To customize the built-in `/about` reply, optionally add a top-level
+`"about_file": "responses/identity.txt"` property to `profile.json` and create
+that UTF-8 text file inside the profile directory. The file must be nonempty
+and is validated and loaded at startup; restart KILO after editing it.
+Omit `about_file` to keep the default reply using the profile name and specialty.
+
+`/about` remains a public built-in command, independent of optional profile
+features. Only include information approved for all users who can invoke it.
+A conversational identity command may use the same file as its `response_file`;
+no alias for `about` is needed or allowed.
+
 ### commands.json
 
 Define commands and their associated responses:

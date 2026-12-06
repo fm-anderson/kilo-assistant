@@ -26,6 +26,8 @@ struct Config {
     name: String,
     specialty: String,
     #[serde(default)]
+    about_file: Option<String>,
+    #[serde(default)]
     features: Features,
 }
 
@@ -94,6 +96,7 @@ struct Command {
 pub(crate) struct Profile {
     name: String,
     specialty: String,
+    about_response: Option<String>,
     commands: Vec<Command>,
     aliases: HashMap<String, usize>,
     pub(crate) directory: Option<directory::Directory>,
@@ -104,6 +107,7 @@ impl Default for Profile {
         Self {
             name: "KILO Assistant".to_string(),
             specialty: "general document support".to_string(),
+            about_response: None,
             commands: Vec::new(),
             aliases: HashMap::new(),
             directory: None,
@@ -132,6 +136,15 @@ impl Profile {
         }
         validate_label("profile name", &config.name)?;
         validate_label("profile specialty", &config.specialty)?;
+        let about_response = if let Some(file) = config.about_file.as_deref() {
+            let text = fs::read_to_string(confined_path(&root, file)?)?;
+            if text.trim().is_empty() {
+                return Err(invalid("About response cannot be empty"));
+            }
+            Some(text.trim().to_owned())
+        } else {
+            None
+        };
         let definitions: Vec<CommandConfig> = if config.features.quick_references
             || config.features.interactive_menus
             || config.features.conversational_responses
@@ -144,6 +157,7 @@ impl Profile {
         let mut profile = Self {
             name: config.name,
             specialty: config.specialty,
+            about_response,
             commands: Vec::new(),
             aliases: HashMap::new(),
             directory: None,
@@ -230,6 +244,15 @@ impl Profile {
             profile.directory = Some(directory::Directory::load(&root, &profile)?);
         }
         Ok(profile)
+    }
+
+    fn about(&self) -> String {
+        self.about_response.clone().unwrap_or_else(|| {
+            format!(
+                "**{}** — {}\n\nI answer questions using authorized indexed documents and provide source citations for my answers.\n\nType **/help** for available commands.",
+                self.name, self.specialty
+            )
+        })
     }
 
     pub(crate) fn render_instructions(&self, template: &str) -> String {
